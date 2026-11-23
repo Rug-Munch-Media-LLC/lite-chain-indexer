@@ -48,7 +48,9 @@ class SolanaBigQueryFillRequest:
     tables: tuple[str, ...] = ("token_transfers",)
     dry_run: bool = False
     batch_rows: int = 5000
-    max_rows: int = 200_000
+    #: 0 = no cap. Was 200_000, which truncated every fill to ~6% of a day and
+    #: still reported success (the 200k-stub-day bug).
+    max_rows: int = 0
     mints: tuple[str, ...] = ()
     force: bool = False
     # Scan-budget guard: a day-partition read scans the whole partition
@@ -64,6 +66,15 @@ class SolanaBigQueryFillRequest:
     max_pages_per_day: int = 1
 
 
+class BackfillTruncatedError(RuntimeError):
+    """Raised when a fill stopped because it hit ``max_rows``.
+
+    Distinct from a plain error so the CLI can say TRUNCATED and exit non-zero.
+    Before this existed the fill logged a warning and returned normally, which is
+    how every day ended up as a ~200k-row stub while the run reported success.
+    """
+
+
 @dataclass
 class _FillCtx:
     """Per-run context: source, writers, request (keeps arities small)."""
@@ -74,6 +85,9 @@ class _FillCtx:
     req: SolanaBigQueryFillRequest
     since_dt: Any = None
     until_dt: Any = None
+    #: Set when the run stopped because it hit ``max_rows``. The caller turns
+    #: this into a non-zero exit so a truncation can never look like success.
+    truncated_at: str | None = None
 
 
 def _read_pages(ctx: _FillCtx, table: str, day: str, *, sink: Any | None) -> int:
@@ -156,12 +170,24 @@ def backfill_solana_from_bigquery(
 
     counts: dict[str, int] = {}
     written_total = 0
+    truncated_at: str | None = None
     for day in req.dates:
         for table in req.tables:
             key = f"solana/{day}/{table}"
-            if written_total >= req.max_rows:
-                logger.warning("bigquery_fill_max_rows_reached", max_rows=req.max_rows)
-                return counts
+            if req.max_rows > 0 and written_total >= req.max_rows:
+                # 2026-11-23: a truncation used to log a WARNING and return
+                # normally, so the caller saw success. That is how every solana
+                # day ended up holding ~200k rows (the old default cap) while
+                # the run reported ok. Name the truncation and let the caller
+                # fail.
+                truncated_at = day
+                logger.warning(
+                    "bigquery_fill_max_rows_reached",
+                    max_rows=req.max_rows,
+                    truncated_at=day,
+                    written_total=written_total,
+                )
+                break
             try:
                 total = _read_pages(ctx, table, day, sink=None) if req.dry_run else _guarded_write(ctx, table, day)
             except ClickHouseUnavailable:
@@ -184,8 +210,19 @@ def backfill_solana_from_bigquery(
                 dry_run=req.dry_run,
                 total=written_total,
             )
-    if written_total >= req.max_rows:
-        logger.warning("bigquery_fill_max_rows_reached", max_rows=req.max_rows)
+        if truncated_at is not None:
+            break
+    if req.max_rows > 0 and written_total >= req.max_rows and truncated_at is None:
+        truncated_at = req.dates[-1] if req.dates else None
+    # Surface the truncation to the caller so it can exit non-zero. A silent
+    # return here is the 200k-stub-day bug: the run "succeeded" having written
+    # a fraction of one day.
+    ctx.truncated_at = truncated_at
+    if truncated_at is not None:
+        raise BackfillTruncatedError(
+            f"fill stopped at --max-rows={req.max_rows} while processing {truncated_at}; "
+            f"the remaining dates were NOT written"
+        )
     return counts
 
 

@@ -31,7 +31,7 @@ from typing import Any
 
 import httpx
 
-from lite_indexer.config import STATE_DIR
+from lite_indexer.config import CHAIN_BLOCK_TIMES, STATE_DIR
 from lite_indexer.formatting import format_duration
 from lite_indexer.logging import get_logger, setup_logging
 from lite_indexer.strategies import SUPPORTED_CHAINS, create_strategy
@@ -40,32 +40,14 @@ logger = get_logger(__name__)
 
 # Chains whose tip advances very fast (blocks/min). Used to translate a
 # block lag into a human "how long behind" estimate.
-_CHAIN_BLOCK_TIMES = {
-    "ethereum": 12.0,
-    "base": 2.0,
-    "bsc": 3.0,
-    "polygon": 2.0,
-    "arbitrum": 0.25,
-    "optimism": 2.0,
-    "avalanche": 2.0,
-    "fantom": 1.0,
-    "linea": 2.0,
-    "scroll": 3.0,
-    "zksync": 2.0,
-    "mantle": 2.0,
-    "gnosis": 5.0,
-    "celo": 5.0,
-    "solana": 0.4,
-    "tron": 3.0,
-    # Fast-block L2s (2026-09-25): a missing entry defaults to 12s/block and
-    # turns a real block gap into a nonsense "years behind" figure. Every
-    # SUPPORTED_CHAIN must appear here (test_health_block_times_cover_all_chains).
-    "robinhood": 0.25,
-    "hyperliquid": 1.0,
-    "blast": 2.0,
-    "fraxtal": 2.0,
-    "metis": 2.0,
-}
+#
+# 2026-11-23: this used to be a PRIVATE SECOND COPY of CHAIN_BLOCK_TIMES with 21
+# entries while lite_indexer/config/chains.py carried only 16. The two had
+# drifted: five chains (blast, fraxtal, metis, hyperliquid, robinhood) existed
+# only here, so every other consumer -- including the backfill window maths in
+# recovery.find_window_gap -- fell through to DEFAULT_BLOCK_TIME = 12.0 and got a
+# window wrong by up to 48x. ONE table now, imported.
+_CHAIN_BLOCK_TIMES = CHAIN_BLOCK_TIMES
 
 
 class ChainStallTracker:

@@ -544,7 +544,15 @@ def test_failover_to_backup_rpc(monkeypatch):
 
 
 def test_checkpoint_recovery(tmp_path, monkeypatch):
-    """recover_chain_state resets state to the CH max and reports gaps."""
+    """recover_chain_state resets state to the CH max and reports gaps.
+
+    2026-11-23: the sampled gap scan only looks BETWEEN min_block and max_block,
+    so a chain missing its entire past reported `missing_ranges: []` and `ok:
+    true`. ethereum held 1,074 blocks against a 648,000-block 90-day window and
+    the scan was clean. find_window_gap now compares against
+    (tip - days/block_time), so this fixture -- min=0, max=2000 on ethereum --
+    correctly reports the window gap alongside the sampled hole.
+    """
     from lite_indexer.recovery import recover_chain_state
     from lite_indexer.state import StateHighWater, StateManager
 
@@ -564,15 +572,26 @@ def test_checkpoint_recovery(tmp_path, monkeypatch):
     assert report["ok"] is True
     assert report["previous_state"] == 42
     assert report["recovered_to"] == 2000
-    assert report["missing_ranges"] == [(1000, 1999)]
+    # The sampled hole is still found...
+    assert (1000, 1999) in report["missing_ranges"]
+    # ...and the WINDOW gap is now reported too: ethereum's 90-day window is
+    # ~648,000 blocks, so a chain whose earliest block is 0 is short by that much.
+    assert "window_gap" in report
+    wlo, whi = report["window_gap"]
+    assert whi == 1999
+    assert wlo < 0, "window gap must extend below block 0 when the window is unmet"
+    assert report["missing_ranges"][0][0] == wlo, "window gap must sort first"
+
     # State file + high-water mark now point at the CH max
     assert StateManager("ethereum", tmp_path / "state").load()["last_block"] == 2000
     assert StateHighWater("ethereum", tmp_path / "state").load() == 2000
 
-    # backfill=True rewinds below the first gap so the next sync re-fetches it
+    # backfill=True rewinds below the first gap so the next sync re-fetches it.
+    # The first gap is now the WINDOW gap (negative on this fixture), and the
+    # rewind is clamped at 0 -- genesis is the earliest a chain can start.
     report = recover_chain_state(ch, "ethereum", "evm", state_dir=tmp_path / "state", backfill=True)
-    assert report["backfill_from"] == 1000
-    assert StateManager("ethereum", tmp_path / "state").load()["last_block"] == 999
+    assert report["backfill_from"] == report["missing_ranges"][0][0]
+    assert StateManager("ethereum", tmp_path / "state").load()["last_block"] == max(0, report["backfill_from"] - 1)
 
     # CH unavailable → clean failure, no state write
     ch_dead = _FakeCH([(lambda sql: True, RuntimeError("clickhouse down"))])

@@ -142,7 +142,7 @@ class SqdFillRequest:
     from_date: str | None = None
     to_date: str | None = None
 
-    def resolve_dates(self) -> "SqdFillRequest":
+    def resolve_dates(self) -> SqdFillRequest:
         """Fill from_block/to_block from from_date/to_date when dates were given."""
         if not self.from_date and not self.to_date:
             return self
@@ -156,7 +156,11 @@ class SqdFillRequest:
         last = r.resolve_day(end)["last"]
         logger.info(
             "sqd_dates_resolved chain=%s dates=%s..%s blocks=%d..%d",
-            self.chain, start, end, first, last,
+            self.chain,
+            start,
+            end,
+            first,
+            last,
         )
         self.from_block, self.to_block = first, last
         return self
