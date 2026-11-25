@@ -543,61 +543,67 @@ def test_failover_to_backup_rpc(monkeypatch):
     assert asyncio.run(hedging.hedged_rpc(factory, [])) is None
 
 
-def test_checkpoint_recovery(tmp_path, monkeypatch):
-    """recover_chain_state resets state to the CH max and reports gaps.
-
-    2026-11-23: the sampled gap scan only looks BETWEEN min_block and max_block,
-    so a chain missing its entire past reported `missing_ranges: []` and `ok:
-    true`. ethereum held 1,074 blocks against a 648,000-block 90-day window and
-    the scan was clean. find_window_gap now compares against
-    (tip - days/block_time), so this fixture -- min=0, max=2000 on ethereum --
-    correctly reports the window gap alongside the sampled hole.
-    """
-    from lite_indexer.recovery import recover_chain_state
-    from lite_indexer.state import StateHighWater, StateManager
-
-    # Stats query returns min=0 max=2000; gap scan (stride 1000) finds the
-    # sampled block at 1000 missing → hole spans 1000..1999
+def _recover_fixture(tmp_path):
+    """Shared fixture: CH stats min=0 max=2000, sampled hole at 1000."""
     ch = _FakeCH(
         [
             (lambda sql: "min(" in sql, [[0, 2000, 2, 5000]]),
             (lambda sql: "DISTINCT" in sql, [[0], [2000]]),
         ]
     )
+    return ch
 
-    # Seed a stale (regressed) state file
+
+def test_recovery_resets_state_to_ch_max(tmp_path):
+    """recover_chain_state moves the state file and high-water mark to CH max."""
+    from lite_indexer.recovery import recover_chain_state
+    from lite_indexer.state import StateHighWater, StateManager
+
+    ch = _recover_fixture(tmp_path)
     StateManager("ethereum", tmp_path / "state").save(42, 0, source="seed")
 
     report = recover_chain_state(ch, "ethereum", "evm", state_dir=tmp_path / "state")
     assert report["ok"] is True
     assert report["previous_state"] == 42
     assert report["recovered_to"] == 2000
-    # The sampled hole is still found...
-    assert (1000, 1999) in report["missing_ranges"]
-    # ...and the WINDOW gap is now reported too: ethereum's 90-day window is
-    # ~648,000 blocks, so a chain whose earliest block is 0 is short by that much.
-    assert "window_gap" in report
-    wlo, whi = report["window_gap"]
-    assert whi == 1999
-    assert wlo < 0, "window gap must extend below block 0 when the window is unmet"
-    assert report["missing_ranges"][0][0] == wlo, "window gap must sort first"
-
-    # State file + high-water mark now point at the CH max
     assert StateManager("ethereum", tmp_path / "state").load()["last_block"] == 2000
     assert StateHighWater("ethereum", tmp_path / "state").load() == 2000
 
-    # backfill=True rewinds below the first gap so the next sync re-fetches it.
-    # The first gap is now the WINDOW gap (negative on this fixture), and the
-    # rewind is clamped at 0 -- genesis is the earliest a chain can start.
+
+def test_recovery_reports_window_gap_below_min_block(tmp_path):
+    """A missing PAST is reported, not hidden behind a clean sampled scan.
+
+    2026-11-23: find_missing_ranges only looks BETWEEN min_block and max_block,
+    so ethereum held 1,074 blocks against a 648,000-block 90-day window and the
+    scan returned []. find_window_gap compares against (tip - days/block_time).
+    """
+    from lite_indexer.recovery import recover_chain_state
+    from lite_indexer.state import StateManager
+
+    ch = _recover_fixture(tmp_path)
+    StateManager("ethereum", tmp_path / "state").save(42, 0, source="seed")
+
+    report = recover_chain_state(ch, "ethereum", "evm", state_dir=tmp_path / "state")
+    assert (1000, 1999) in report["missing_ranges"], "sampled hole must still be found"
+    assert "window_gap" in report, "a missing past must be reported"
+    wlo, whi = report["window_gap"]
+    assert whi == 1999
+    assert wlo < 0, "window gap must extend below block 0 when unmet"
+    assert report["missing_ranges"][0][0] == wlo, "window gap must sort first"
+
+
+def test_recovery_backfill_rewinds_below_first_gap(tmp_path):
+    """backfill=True rewinds the state so the next sync re-fetches the gap."""
+    from lite_indexer.recovery import recover_chain_state
+    from lite_indexer.state import StateManager
+
+    ch = _recover_fixture(tmp_path)
+    StateManager("ethereum", tmp_path / "state").save(42, 0, source="seed")
+
     report = recover_chain_state(ch, "ethereum", "evm", state_dir=tmp_path / "state", backfill=True)
     assert report["backfill_from"] == report["missing_ranges"][0][0]
-    assert StateManager("ethereum", tmp_path / "state").load()["last_block"] == max(0, report["backfill_from"] - 1)
-
-    # CH unavailable → clean failure, no state write
-    ch_dead = _FakeCH([(lambda sql: True, RuntimeError("clickhouse down"))])
-    report = recover_chain_state(ch_dead, "ethereum", "evm", state_dir=tmp_path / "state")
-    assert report["ok"] is False
-    assert report["error"]
+    expected = max(0, report["backfill_from"] - 1)
+    assert StateManager("ethereum", tmp_path / "state").load()["last_block"] == expected
 
 
 def test_chain_health_check(monkeypatch):

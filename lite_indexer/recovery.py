@@ -279,6 +279,27 @@ def find_window_gap(
     return None
 
 
+def _merge_window_gap(
+    missing: list[tuple[int, int]],
+    window_gap: tuple[int, int] | None,
+    result: dict[str, Any],
+) -> list[tuple[int, int]]:
+    """Merge the 90-day window gap into ``missing`` and record it on ``result``.
+
+    2026-11-23: find_missing_ranges only looks BETWEEN min_block and max_block,
+    so it is blind to a past that is missing entirely -- ethereum held 1,074
+    blocks where 648,000 were needed and the scan returned []. find_window_gap
+    compares against (tip - days/block_time) and reports the missing prefix.
+    """
+    if window_gap is None:
+        return missing
+    lo, hi = window_gap
+    result["window_gap"] = [lo, hi]
+    if not missing or lo < missing[0][0]:
+        return [window_gap, *missing]
+    return missing
+
+
 def recover_chain_state(
     ch_client: Any,
     chain: str,
@@ -355,14 +376,8 @@ def recover_chain_state(
         # is missing entirely -- ethereum held 1,074 blocks where 648,000 were
         # needed and the scan returned []. find_window_gap compares against
         # (tip - days/block_time) and reports the missing prefix.
-        window_gap = find_window_gap(ch_client, chain, chain_type)
-        if window_gap is not None:
-            lo, hi = window_gap
-            result["window_gap"] = [lo, hi]
-            if not missing or lo < missing[0][0]:
-                missing = [window_gap, *missing]
-                result["missing_ranges"] = missing
-                result["window_gap_only"] = not result.get("missing_ranges", [])[1:]
+        missing = _merge_window_gap(missing, find_window_gap(ch_client, chain, chain_type), result)
+        result["missing_ranges"] = missing
 
         if backfill and missing:
             backfill_from = missing[0][0]
