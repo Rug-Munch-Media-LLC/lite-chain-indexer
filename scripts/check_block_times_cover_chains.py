@@ -21,6 +21,7 @@ Exit 1 = at least one does not (names them).
 
 from __future__ import annotations
 
+import pathlib
 import sys
 
 sys.path.insert(0, ".")
@@ -29,8 +30,31 @@ from lite_indexer.config import CHAIN_BLOCK_TIMES, DEFAULT_BLOCK_TIME  # noqa: E
 from lite_indexer.strategies import SUPPORTED_CHAINS  # noqa: E402
 
 
+def _missing_chains() -> list[str]:
+    """Supported chains with no explicit CHAIN_BLOCK_TIMES entry."""
+    return sorted(c for c in SUPPORTED_CHAINS if c not in CHAIN_BLOCK_TIMES)
+
+
+def _duplicate_tables(root: pathlib.Path) -> list[str]:
+    """Files carrying a private second copy of the block-time table."""
+    dupes: list[str] = []
+    for p in root.rglob("*.py"):
+        if p.name == "chains.py":
+            continue
+        try:
+            txt = p.read_text()
+        except OSError:
+            continue
+        if "_CHAIN_BLOCK_TIMES = CHAIN_BLOCK_TIMES" in txt:
+            continue  # sanctioned re-export
+        if '"ethereum": 12.0' in txt and "BLOCK_TIMES" in txt:
+            dupes.append(str(p))
+    return dupes
+
+
 def main() -> int:
-    missing = sorted(c for c in SUPPORTED_CHAINS if c not in CHAIN_BLOCK_TIMES)
+    """Fail when a chain lacks a block time, or the table is duplicated."""
+    missing = _missing_chains()
     if missing:
         print(
             f"FAIL: {len(missing)} supported chain(s) have no CHAIN_BLOCK_TIMES entry; "
@@ -47,23 +71,7 @@ def main() -> int:
         )
         return 1
 
-    # A second copy of this table anywhere is how the two drifted apart.
-    import pathlib
-
-    root = pathlib.Path("lite_indexer")
-    dupes = []
-    for p in root.rglob("*.py"):
-        if p.name == "chains.py":
-            continue
-        try:
-            txt = p.read_text()
-        except OSError:
-            continue
-        if "_CHAIN_BLOCK_TIMES = CHAIN_BLOCK_TIMES" in txt:
-            continue  # the sanctioned re-export
-        if '"ethereum": 12.0' in txt and "BLOCK_TIMES" in txt:
-            dupes.append(str(p))
-
+    dupes = _duplicate_tables(pathlib.Path("lite_indexer"))
     if dupes:
         print(
             "FAIL: CHAIN_BLOCK_TIMES is duplicated (a private copy will drift):",
@@ -75,7 +83,3 @@ def main() -> int:
 
     print(f"OK: {len(SUPPORTED_CHAINS)} chains, all with explicit block times; no duplicate table")
     return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

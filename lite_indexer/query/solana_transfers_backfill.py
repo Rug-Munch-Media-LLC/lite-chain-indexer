@@ -67,8 +67,7 @@ def main(argv: list[str] | None = None) -> int:
                 src,
                 args.table,
                 date,
-                remote=args.remote,
-                skip_if_present=not args.no_skip,
+                opts=(args.remote, not args.no_skip),
                 table_map=TABLE_MAP,
             )
             print(f"{args.table} {date}: {result.rows} rows -> {result.key}")  # noqa: T201

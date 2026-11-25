@@ -82,8 +82,7 @@ def write_day(
     table: str,
     date: str,
     *,
-    remote: str = DEFAULT_REMOTE,
-    skip_if_present: bool = True,
+    opts: tuple[str, bool] = (DEFAULT_REMOTE, True),
     table_map: dict[str, str] | None = None,
 ) -> UnitResult:
     """Publish one BTC day through the verified writer.
@@ -105,6 +104,7 @@ def write_day(
         WriteError: Propagated unchanged — a swallowed one is a corrupt archive.
         ValueError: On an unknown table or a malformed date.
     """
+    remote, skip_if_present = opts
     if table not in (table_map or TABLE_MAP):
         raise ValueError(f"unsupported unit table: {table!r}")
     plan = plan_day(src, table, date)
