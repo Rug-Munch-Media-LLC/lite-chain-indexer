@@ -46,18 +46,22 @@ if ! pd_chains_validate; then
     exit 78
 fi
 CHAINS=$(pd_chains | tr '\n' ' ')
-echo "==> units: $(echo $CHAINS | wc -w) chains"
+echo "==> units: $(echo "$CHAINS" | wc -w) chains"
 
 echo "==> lite-indexer parquet daily export ($(date -u +%Y-%m-%dT%H:%M:%SZ)) date=${YESTERDAY}"
 
 FAILED=""
+# 2026-11-25: the upload target is the CANONICAL plaintext lake
+# (b2-chainlake:rmi-chain-lake-90d), not rmi-chain-data. The latter is an
+# rclone CRYPT remote (directory_name_encryption=true): objects there are
+# opaque ciphertext, unreadable by DuckDB, ClickHouse s3() or the B2 MCP,
 for chain in $CHAINS; do
     echo "=== Exporting $chain $YESTERDAY ==="
     if ! python3 -m lite_indexer export-parquet \
         --chain "$chain" \
         --date "$YESTERDAY" \
         --upload \
-        --remote "rugmunch-b2:rmi-chain-data/parquet" \
+        --remote "b2-chainlake:rmi-chain-lake-90d/parquet" \
         --delete-after-upload \
         --publish-snapshot; then
         echo "!!! export failed for $chain — continuing with the rest"
@@ -81,7 +85,9 @@ fi
 # older than 90 days is removed while anything recent survives. A failure here
 # never affects the export that just succeeded.
 B2_RETENTION_DAYS="${B2_RETENTION_DAYS:-90}"
-REMOTE_ROOT="rugmunch-b2:rmi-chain-data/parquet"
+# 2026-11-25: canonical lake, plaintext SSE-B2. Must match the upload
+# target above or the retention prune below prunes nothing.
+REMOTE_ROOT="b2-chainlake:rmi-chain-lake-90d/parquet"
 if [ "${SKIP_B2_RETENTION:-0}" != "1" ] && command -v rclone >/dev/null 2>&1; then
     echo "==> B2 retention: pruning objects older than ${B2_RETENTION_DAYS}d under ${REMOTE_ROOT}"
     if rclone delete "$REMOTE_ROOT" --min-age "${B2_RETENTION_DAYS}d" --fast-list 2>&1 | tail -3; then
