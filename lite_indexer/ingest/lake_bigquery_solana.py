@@ -208,7 +208,13 @@ def backfill_solana_from_bigquery(
                     written_total=written_total,
                 )
                 ctx.truncated_at = day
-                return counts
+                # 2026-11-23: a truncation must be LOUD. Returning counts here
+                # is the 200k-stub bug: the caller saw success having written a
+                # fraction of the window. Raise so the CLI exits non-zero.
+                raise BackfillTruncatedError(
+                    f"fill stopped at --max-rows={req.max_rows} while processing "
+                    f"{day}; the remaining dates were NOT written"
+                )
             total = _write_one(ctx, day, table, req)
             counts[key] = total
             written_total += total
