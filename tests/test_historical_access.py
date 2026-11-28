@@ -127,10 +127,17 @@ def _make_parquet_tree(tmp_path: Path, base: str = "parquet") -> Path:
     return root
 
 
-@pytest.fixture()
-def parquet_tree(tmp_path: Path) -> Path:
-    """Temp parquet archive for cold-side tests."""
-    return _make_parquet_tree(tmp_path)
+@pytest.fixture(scope="module")
+def parquet_tree(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Temp parquet archive for cold-side tests.
+
+    MODULE-scoped, not function-scoped. ``_make_parquet_tree`` writes THREE real
+    parquet files through DuckDB, and it was rebuilt for every test in the file -
+    measured 0.55-1.09 s of SETUP each, which is most of this file's runtime and
+    is not work the tests are actually doing. The tree is read-only in every test
+    that consumes it, so one build per module is sufficient and equivalent.
+    """
+    return _make_parquet_tree(tmp_path_factory.mktemp("parquet"))
 
 
 @pytest.fixture()
@@ -286,7 +293,15 @@ class TestTTLDetection:
 
     def test_falls_back_to_config_without_clickhouse(self):
         ha = HistoricalAccess(ch_client=None, b2_bucket="x")
-        assert ha._detect_ttl("evm_transfers") == 30  # RETENTION_DAYS default
+        # evm_transfers is 90, not 30. It was 30 until 2026-11-20, when that
+        # value was found to be eating its own backfill: `TTL block_timestamp +
+        # INTERVAL 30 DAY` is a TABLE-level TTL that drops whole rows, so on base
+        # 19 days were written (255M rows) and only 5 survived - the remaining 17
+        # were deleted by the TTL inside the same run. Both the table TTL and this
+        # column-degradation window are 90 now so the two layers agree, and every
+        # sibling history table keeps 90 too. This assertion was pinning the value
+        # that caused the data loss.
+        assert ha._detect_ttl("evm_transfers") == 90
         assert ha._detect_ttl("dex_events") == 90
 
     def test_cutoff_uses_ttl(self):
