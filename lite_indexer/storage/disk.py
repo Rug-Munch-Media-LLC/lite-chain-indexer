@@ -11,6 +11,7 @@ import asyncio
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 from lite_indexer.config import DATA_DIR, DISK_CAP_BYTES, MIN_FREE_DISK_BYTES
@@ -42,6 +43,13 @@ def check_disk_space(min_free_bytes: int = MIN_FREE_DISK_BYTES) -> bool:
         return True  # Fail open
 
 
+#: {data_dir: (bytes, measured_at)} for check_disk_cap. A disk CAP does not need a
+#: per-second exact measurement, and `du -sb` walks the whole tree - see the note in
+#: check_disk_cap.
+_CAP_CACHE: dict[str, tuple[int, float]] = {}
+_CAP_TTL_S = float(os.environ.get("DISK_CAP_TTL_S", "60"))
+
+
 def check_disk_cap(
     data_dir: Path = DATA_DIR,
     cap_bytes: int = DISK_CAP_BYTES,
@@ -63,6 +71,25 @@ def check_disk_cap(
     if not data_dir.exists():
         return True
 
+    # TTL CACHE. `du -sb` walks the ENTIRE tree. The sync loop calls this once per
+    # cycle PER CHAIN, so with 21 chains it is a continuous full-filesystem scan -
+    # MEASURED 2026-11-28: `du -sb /data` at 104% CPU with io PSI spiking to 17%,
+    # on a box whose only other load was normal indexing. A disk CAP does not need
+    # to be exact every second: a 60 s stale measurement can only let a write
+    # through slightly under the cap, which the free-space check catches anyway.
+    cached = _CAP_CACHE.get(str(data_dir))
+    now = time.monotonic()
+    if cached is not None and (now - cached[1]) < _CAP_TTL_S:
+        total_bytes = cached[0]
+        if total_bytes >= cap_bytes:
+            logger.error(
+                "disk_cap_exceeded",
+                usage_gb=round(total_bytes / 1024**3, 2),
+                cap_gb=round(cap_bytes / 1024**3, 2),
+            )
+            return False
+        return True
+
     try:
         cmd = ["/usr/bin/du", "-sb", str(data_dir)]
         for pattern in exclude_patterns:
@@ -76,6 +103,7 @@ def check_disk_cap(
         )
         if result.returncode == 0:
             total_bytes = int(result.stdout.split()[0])
+            _CAP_CACHE[str(data_dir)] = (total_bytes, time.monotonic())
             if total_bytes >= cap_bytes:
                 logger.error(
                     "disk_cap_exceeded",
