@@ -98,7 +98,7 @@ def check_disk_cap(
             cmd,
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=300,
             check=False,
         )
         if result.returncode == 0:
@@ -113,6 +113,12 @@ def check_disk_cap(
                 return False
             return True
     except (subprocess.SubprocessError, FileNotFoundError) as exc:
+        # MEASURED 2026-12-04: `du -sb` over a multi-TB /data exceeds the old 10 s
+        # timeout, and the cache was written only on SUCCESS — so every chain
+        # re-spawned du every cycle (3 concurrent at 100% CPU, continuously).
+        # A failed probe caches "under cap" for the TTL; check_disk_space (a
+        # statvfs) still runs on every call.
+        _CAP_CACHE[str(data_dir)] = (0, time.monotonic())
         logger.warning("disk_quota_probe_failed", error=str(exc)[:80])
 
     # Fallback
