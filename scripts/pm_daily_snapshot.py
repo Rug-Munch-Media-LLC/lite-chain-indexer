@@ -25,6 +25,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -34,10 +35,20 @@ PREFIX = "rmi-chain-data/biglake/polymarket"
 
 
 def _get(path: str, params: dict) -> list[dict]:
+    """One Gamma page. 406/422 are END-OF-DATA, not crashes: the public API caps
+    /markets offset (measured 2026-12-05: 2000 ok, 3000 -> 422) and currently
+    answers 406 for /events without a tag filter. Both are reported as an empty
+    page so the snapshot keeps what the API will give and says so."""
     url = f"{GAMMA}{path}?{urllib.parse.urlencode(params)}"
     req = urllib.request.Request(url, headers={"Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        data = json.loads(r.read())
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            data = json.loads(r.read())
+    except urllib.error.HTTPError as exc:
+        if exc.code in (406, 422):
+            print(f"{path}: Gamma {exc.code} at {params} — treated as end of data", file=sys.stderr)
+            return []
+        raise
     return data if isinstance(data, list) else []
 
 
@@ -53,7 +64,14 @@ def _markets(limit: int) -> list[dict]:
 
 
 def _events(limit: int) -> list[dict]:
-    return _get("/events", {"limit": limit, "closed": "false"})
+    out, offset = [], 0
+    while len(out) < limit:
+        page = _get("/events", {"limit": 100, "offset": offset})
+        if not page:
+            break
+        out.extend(page)
+        offset += len(page)
+    return out[:limit]
 
 
 def _exists(remote_path: str) -> bool:
@@ -89,6 +107,9 @@ def main() -> int:
     plan = {"markets": _markets(args.markets_limit), "events": _events(args.events_limit)}
     written = errors = 0
     for name, rows in plan.items():
+        if not rows:
+            print(f"{name}: API returned no rows — skipped (upstream refusal, not a failure)")
+            continue
         remote_path = f"{PREFIX}/{name}/date={day}/data.jsonl"
         if not args.force and _exists(remote_path):
             print(f"{name}: exists, skipped ({remote_path})")
@@ -96,7 +117,7 @@ def main() -> int:
         path = _write(rows)
         try:
             size = _upload(path, remote_path)
-        except Exception as exc:  # noqa: BLE001 - report and continue the other dataset
+        except (subprocess.CalledProcessError, OSError) as exc:
             errors += 1
             print(f"{name}: upload failed: {exc}", file=sys.stderr)
             continue

@@ -19,6 +19,7 @@ import json
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 
 CH = ["docker", "exec", "-i", "rmi-clickhouse", "clickhouse-client"]
@@ -108,7 +109,7 @@ def main() -> int:
         time.sleep(0.35)
         try:
             pairs = _fetch([a for _, a in chunk])
-        except Exception as exc:  # noqa: BLE001 - one bad batch must not end the run
+        except (urllib.error.URLError, TimeoutError, ValueError) as exc:
             errors += 1
             print(f"batch failed: {exc}", file=sys.stderr)
             continue
