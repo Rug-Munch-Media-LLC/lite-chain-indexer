@@ -243,9 +243,21 @@ def test_get_max_block_range_reuses_measured_capability():
     assert get_max_block_range(EP) == 64
 
 
-def test_get_max_block_range_keeps_tighter_static_cap():
+def test_get_max_block_range_keeps_tighter_overlay_cap(monkeypatch):
+    """A provider cap from the private overlay beats a larger measured capability.
+
+    Provider names live in the deployment overlay (LITE_INDEXER_PROVIDER_MAX_RANGE),
+    never in the public tree, so the test injects the overlay and refreshes it.
+    """
+    from lite_indexer.chains import limits
     from lite_indexer.chains.helpers import get_max_block_range
 
-    endpoint = "https://node.tatum.io/rpc"  # static MAX_BLOCK_RANGE == 100
-    set_capability(CapabilityRecord(endpoint=endpoint, chain="bsc", getlogs_max_range=5000, probed_at=time.time()))
-    assert get_max_block_range(endpoint) == 100
+    endpoint = "https://node.example-provider.test/rpc"
+    monkeypatch.setenv("LITE_INDEXER_PROVIDER_MAX_RANGE", '{"example-provider.test": 100}')
+    limits.refresh()
+    try:
+        set_capability(CapabilityRecord(endpoint=endpoint, chain="bsc", getlogs_max_range=5000, probed_at=time.time()))
+        assert get_max_block_range(endpoint) == 100
+    finally:
+        monkeypatch.delenv("LITE_INDEXER_PROVIDER_MAX_RANGE", raising=False)
+        limits.refresh()

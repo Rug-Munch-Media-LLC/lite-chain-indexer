@@ -36,7 +36,7 @@ history and analytics — never as the live path. Live stays on our indexer + la
   features, Polymarket books): ClickHouse Crypto.
 - **last 90 days + live**: our `wallet_memory` ClickHouse + `rmi-chain-data` lake.
 - **EVM beyond 90 days**: BigQuery (4 service-account projects) + AWS public blockchain.
-- **Solana launch creators**: BigQuery `crypto_solana_mainnet_us` + our Helius/Chainstack/GetBlock
+- **Solana launch creators**: BigQuery `crypto_solana_mainnet_us` + our a paid RPC provider/a paid RPC provider/a paid RPC provider
   lanes (ClickHouse Crypto’s solana corpus is history only).
 
 ## 4 · Query discipline (the free instance bites otherwise)
