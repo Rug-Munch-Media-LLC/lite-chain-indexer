@@ -20,7 +20,6 @@ from lite_indexer.storage.ch_errors import require_client
 from lite_indexer.storage.projections import ensure_wallet_projection
 from lite_indexer.storage.token_meta import (
     ensure_token_meta_table,
-    upsert_token_meta,
     upsert_token_meta_bulk,
 )
 from lite_indexer.storage.writer_api import WriterApi
@@ -57,10 +56,7 @@ async def _wallet_token_meta(client: Any, chain: str, events: list[dict[str, Any
     await upsert_token_meta_bulk(
         client,
         chain,
-        [
-            (addr, meta["symbol"], meta["name"], meta["block"])
-            for addr, meta in seen_tokens.items()
-        ],
+        [(addr, meta["symbol"], meta["name"], meta["block"]) for addr, meta in seen_tokens.items()],
     )
     return len(seen_tokens)
 

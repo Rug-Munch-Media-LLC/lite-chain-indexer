@@ -194,3 +194,11 @@ structure-baseline file sizes), it was measured truth recorded deliberately, nev
 - The two lake layouts (`biglake/<chain>/` vs `rmi-chain-lake-90d/parquet/…`) are
   different products; never compare their day counts.
 
+
+## Decision (2026-12-05): beyond-90 data is fetchable, NOT stored
+
+Days older than the 90-day window are available on demand through the
+historical providers (measured: 2026-08-01 traces = 9.78 GiB BigQuery scan)
+and are deliberately not archived. There is no permanent-archive prefix;
+the rolling-90 invariant stays exact. Rotation for bulk history is the AWS
+sonarx parquet (free); BigQuery fills gaps.
