@@ -101,6 +101,39 @@ SQD → Envio — bounded to 3 attempts per day with fallthrough, and record the
 source in the day ledger so a re-fill is deterministic. **One chain at a time:** the
 I/O gate fails above PSI-io 20 (measured 29.26 on 2026-12-05 with parallel exports).
 
+### 3c. Chain × lake-provider matrix (evidence: the code maps + DATA-SOURCE-MATRIX.md)
+
+**Serial inside a provider; parallel across providers.** Two chains from two providers
+have different quotas — they may run at once. Two chains from the same provider share
+one quota — they queue.
+
+| chain | sonarx (AWS) | SQD portal | BigQuery | AWS public | HyperSync/Envio | other |
+|---|---|---|---|---|---|---|
+| ethereum | — | ✅ | ✅ `crypto_ethereum` | ✅ | ✅ (1) | — |
+| base | ✅ full set | ✅ | — | — | ✅ (8453) | — |
+| arbitrum | ✅ full set | ✅ | — | — | ✅ (42161) | — |
+| polygon | — | ✅ | ✅ `crypto_polygon` | — | ✅ (137) | — |
+| bsc | — | — | — | — | ✅ (56) | Goldsky edge ×2 |
+| avalanche | — | ✅ | — | — | ✅ (43114) | — |
+| optimism | — | ✅ | — | — | ✅ (10) | — |
+| gnosis | — | ✅ | — | — | ✅ (100) | — |
+| celo | — | ✅ | — | — | ✅ (42220) | — |
+| zksync | — | ✅ | — | — | ✅ (324) | — |
+| scroll | — | ✅ | — | — | ✅ (534352) | — |
+| linea | — | ✅ | — | — | ✅ (59144) | — |
+| mantle | — | ✅ | — | — | ✅ (5000) | — |
+| metis | — | ✅ **only lake** | — | — | — | — |
+| fantom | — | — | — | — | ✅ (250) | — |
+| blast | — | — | — | — | ✅ (81457) | — |
+| fraxtal | — | — | — | — | ✅ (252) | — |
+| hyperliquid | — | — | — | — | ✅ (999) | DWELLIR RPC ×6 |
+| robinhood | — | — | — | — | ✅ (**4663**, wired 2026-12-05) | — |
+| solana | — | ✅ own decoder | ✅ `crypto_solana_mainnet_us` | — | — | — |
+| tron | — | ✅ own decoder | — | — | ✅ (728126428) | — |
+
+No supported chain is source-less in code after the robinhood wiring. `metis` has exactly
+one lake (SQD), so its fill must not compete with another SQD chain for quota.
+
 ---
 
 ## 4. The cascade — order is the design
