@@ -52,32 +52,34 @@ def _fetch(addrs: list[str]) -> list[dict]:
         return (json.loads(r.read()) or {}).get("pairs") or []
 
 
-def _collect(pairs: list[dict], by_addr: dict) -> list[str]:
+def _best_pairs(pairs: list[dict], by_addr: dict) -> dict[str, dict]:
     best: dict[str, dict] = {}
     for p in pairs:
         base = ((p.get("baseToken") or {}).get("address") or "").lower()
         if base in by_addr and base not in best:
             best[base] = p
-    lines = []
-    for addr, p in best.items():
-        chain, raw = by_addr[addr]
-        info = p.get("info") or {}
-        socials = {x.get("type", ""): _ok(x.get("url", "")) for x in info.get("socials") or []}
-        websites = [_ok(w.get("url", "")) for w in info.get("websites") or []]
-        lines.append(
-            json.dumps(
-                {
-                    "chain": chain,
-                    "token_address": raw,
-                    "icon_url": _ok(info.get("imageUrl", "")),
-                    "website": next((w for w in websites if w), ""),
-                    "twitter": socials.get("twitter", ""),
-                    "telegram": socials.get("telegram", ""),
-                    "source": "dexscreener",
-                }
-            )
-        )
-    return lines
+    return best
+
+
+def _row(chain: str, raw: str, pair: dict) -> str:
+    info = pair.get("info") or {}
+    socials = {x.get("type", ""): _ok(x.get("url", "")) for x in info.get("socials") or []}
+    websites = [_ok(w.get("url", "")) for w in info.get("websites") or []]
+    return json.dumps(
+        {
+            "chain": chain,
+            "token_address": raw,
+            "icon_url": _ok(info.get("imageUrl", "")),
+            "website": next((w for w in websites if w), ""),
+            "twitter": socials.get("twitter", ""),
+            "telegram": socials.get("telegram", ""),
+            "source": "dexscreener",
+        }
+    )
+
+
+def _collect(pairs: list[dict], by_addr: dict) -> list[str]:
+    return [_row(*by_addr[addr], p) for addr, p in _best_pairs(pairs, by_addr).items()]
 
 
 def _emit(lines: list[str]) -> bool:

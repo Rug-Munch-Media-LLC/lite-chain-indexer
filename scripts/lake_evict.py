@@ -42,7 +42,7 @@ def _b2_days(remote: str, chain: str, table: str) -> set[str]:
     return {line.strip().rstrip("/").replace("date=", "") for line in listing.splitlines() if line.strip()}
 
 
-def _partitions(container: str, table: str) -> tuple[str, dict[str, list[str]]]:
+def _partitions(container: str, database: str, table: str) -> tuple[str, dict[str, list[str]]]:
     expr = _sh(
         [
             "docker",
@@ -50,7 +50,7 @@ def _partitions(container: str, table: str) -> tuple[str, dict[str, list[str]]]:
             container,
             "clickhouse-client",
             "-q",
-            f"SELECT partition_key FROM system.tables WHERE table='{table}' LIMIT 1",
+            f"SELECT partition_key FROM system.tables WHERE database='{database}' AND table='{table}' LIMIT 1",
         ]
     )
     rows = _sh(
@@ -60,7 +60,7 @@ def _partitions(container: str, table: str) -> tuple[str, dict[str, list[str]]]:
             container,
             "clickhouse-client",
             "-q",
-            f"SELECT DISTINCT partition FROM system.parts WHERE table='{table}' AND active FORMAT TSV",
+            f"SELECT DISTINCT partition FROM system.parts WHERE database='{database}' AND table='{table}' AND active FORMAT TSV",
         ]
     )
     return expr, {r.strip(): [] for r in rows.splitlines() if r.strip()}
@@ -78,15 +78,18 @@ def _month_days(partition: str) -> list[str]:
     return days
 
 
-def _classify_part(part: str, have: set[str], cutoff: str) -> tuple[str, str]:
+def _classify_part(part: str, have: set[str], cutoff: str, archive_start: str | None) -> tuple[str, str]:
     """State for one partition plus a human note (empty when droppable)."""
     days = _month_days(part)
     hot = [d for d in days if d > cutoff]
     if hot:
         return "KEPT_HOT", f"{part}: hot days on server ({hot[0]}..{hot[-1]})"
-    missing = [d for d in days if d not in have]
+    scope = [d for d in days if not archive_start or d >= archive_start]
+    missing = [d for d in scope if d not in have]
     if missing:
         return "KEPT_UNPROVEN", f"{part}: B2 missing {len(missing)} day(s), first {missing[0]}"
+    if archive_start and any(d < archive_start for d in days):
+        return "KEPT_PRE_ARCHIVE", f"{part}: days before {archive_start} exist only here"
     return "WOULD_DROP", ""
 
 
@@ -100,19 +103,28 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--chain", default="ethereum")
     ap.add_argument("--table", default="traces")
+    ap.add_argument(
+        "--b2-table",
+        default=None,
+        help="object prefix when it differs from the CH table (token_transfers -> evm_transfers)",
+    )
     ap.add_argument("--remote", default="rugmunch-b2")
     ap.add_argument("--container", default="rmi-clickhouse")
+    ap.add_argument("--database", default="wallet_memory")
+    ap.add_argument(
+        "--archive-start", default=None, help="earliest day the B2 archive covers; earlier days exist only here"
+    )
     ap.add_argument("--local-keep-days", type=int, default=14)
     ap.add_argument("--drop", action="store_true", help="actually DROP proven partitions")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
 
     cutoff = (dt.datetime.now(dt.UTC).date() - dt.timedelta(days=args.local_keep_days)).isoformat()
-    expr, parts = _partitions(args.container, args.table)
-    have = _b2_days(args.remote, args.chain, args.table)
+    expr, parts = _partitions(args.container, args.database, args.table)
+    have = _b2_days(args.remote, args.chain, args.b2_table or args.table)
     rows, notes = {}, []
     for part in sorted(parts):
-        state, note = _classify_part(part, have, cutoff)
+        state, note = _classify_part(part, have, cutoff, args.archive_start)
         if state == "WOULD_DROP" and args.drop:
             _sh(
                 [
@@ -121,7 +133,7 @@ def main() -> int:
                     args.container,
                     "clickhouse-client",
                     "-q",
-                    f"ALTER TABLE {args.table} DROP PARTITION '{part}'",
+                    f"ALTER TABLE {args.database}.{args.table} DROP PARTITION '{part}'",
                 ],
                 timeout=300,
             )
