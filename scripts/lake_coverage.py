@@ -51,49 +51,65 @@ def _days_between(start: dt.date, end: dt.date):
         day += dt.timedelta(days=1)
 
 
-def main() -> int:
+def _parse() -> argparse.Namespace:
     ap = argparse.ArgumentParser()
     ap.add_argument("--remote", default="rugmunch-b2")
     ap.add_argument("--days", type=int, default=90)
     ap.add_argument("--target", type=int, default=90)
     ap.add_argument("--chain", action="append", default=[])
     ap.add_argument("--json", action="store_true")
-    args = ap.parse_args()
+    return ap.parse_args()
 
+
+def _window(days: int) -> tuple[dt.date, dt.date, list[str]]:
     end = dt.datetime.now(dt.UTC).date() - dt.timedelta(days=1)
-    start = end - dt.timedelta(days=args.days - 1)
-    window = list(_days_between(start, end))
+    start = end - dt.timedelta(days=days - 1)
+    return start, end, [d.isoformat() for d in _days_between(start, end)]
 
+
+def _dataset_row(remote: str, chain: str, dataset: str, window: list[str]) -> dict:
+    have_dirs = set(_lsf(remote, f"{BUCKET}/{chain}/{dataset}"))
+    have = [d for d in window if d in have_dirs]
+    return {
+        "days": len(have),
+        "first": have[0] if have else None,
+        "last": have[-1] if have else None,
+        "missing": len(window) - len(have),
+    }
+
+
+def _chain_report(remote: str, chain: str, window: list[str]) -> dict[str, dict]:
+    return {d: _dataset_row(remote, chain, d, window) for d in _lsf(remote, f"{BUCKET}/{chain}")}
+
+
+def _print_plain(report: dict, start: dt.date, end: dt.date, args: argparse.Namespace) -> None:
+    print(f"window {start} .. {end} ({args.days}d), target {args.target}d")
+    for chain, datasets in sorted(report.items()):
+        worst = min((v["days"] for v in datasets.values()), default=0)
+        print(f"{chain:<14} datasets={len(datasets):<3} worst={worst:>3}d")
+        for name, v in sorted(datasets.items()):
+            flag = "OK " if v["days"] >= args.target else "GAP"
+            print(f"  {flag} {name:<22} {v['days']:>3}d  {v['first']}..{v['last']}")
+
+
+def _build_report(remote: str, chains: list[str], window: list[str]) -> dict:
+    return {chain: _chain_report(remote, chain, window) for chain in chains}
+
+
+def _failures(report: dict, target: int) -> int:
+    return sum(1 for datasets in report.values() for v in datasets.values() if v["days"] < target)
+
+
+def main() -> int:
+    args = _parse()
+    start, end, window = _window(args.days)
     chains = args.chain or _lsf(args.remote, BUCKET)
-    report: dict[str, dict[str, dict]] = {}
-    failures = 0
-
-    for chain in chains:
-        datasets = _lsf(args.remote, f"{BUCKET}/{chain}")
-        for dataset in datasets:
-            have_dirs = set(_lsf(args.remote, f"{BUCKET}/{chain}/{dataset}"))
-            have = [d for d in window if d.isoformat() in have_dirs]
-            missing = [d.isoformat() for d in window if d.isoformat() not in have_dirs]
-            report.setdefault(chain, {})[dataset] = {
-                "days": len(have),
-                "first": have[0].isoformat() if have else None,
-                "last": have[-1].isoformat() if have else None,
-                "missing": len(missing),
-            }
-            if len(have) < args.target:
-                failures += 1
-
+    report = _build_report(args.remote, chains, window)
     if args.json:
         print(json.dumps({"window": [start.isoformat(), end.isoformat()], "chains": report}, indent=1))
     else:
-        print(f"window {start} .. {end} ({args.days}d), target {args.target}d")
-        for chain, datasets in sorted(report.items()):
-            worst = min((v["days"] for v in datasets.values()), default=0)
-            print(f"{chain:<14} datasets={len(datasets):<3} worst={worst:>3}d")
-            for name, v in sorted(datasets.items()):
-                flag = "OK " if v["days"] >= args.target else "GAP"
-                print(f"  {flag} {name:<22} {v['days']:>3}d  {v['first']}..{v['last']}")
-    return 1 if failures else 0
+        _print_plain(report, start, end, args)
+    return 1 if _failures(report, args.target) else 0
 
 
 if __name__ == "__main__":

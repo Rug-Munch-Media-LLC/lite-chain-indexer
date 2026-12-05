@@ -78,6 +78,24 @@ def _month_days(partition: str) -> list[str]:
     return days
 
 
+def _classify_part(part: str, have: set[str], cutoff: str) -> tuple[str, str]:
+    """State for one partition plus a human note (empty when droppable)."""
+    days = _month_days(part)
+    hot = [d for d in days if d > cutoff]
+    if hot:
+        return "KEPT_HOT", f"{part}: hot days on server ({hot[0]}..{hot[-1]})"
+    missing = [d for d in days if d not in have]
+    if missing:
+        return "KEPT_UNPROVEN", f"{part}: B2 missing {len(missing)} day(s), first {missing[0]}"
+    return "WOULD_DROP", ""
+
+
+def _report(rows: dict[str, str], expr: str, cutoff: str) -> None:
+    print(f"partition_key={expr} cutoff={cutoff}")
+    for part, state in rows.items():
+        print(f"  {state:<12} {part}")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--chain", default="ethereum")
@@ -89,54 +107,36 @@ def main() -> int:
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
 
-    cutoff = dt.datetime.now(dt.UTC).date() - dt.timedelta(days=args.local_keep_days)
+    cutoff = (dt.datetime.now(dt.UTC).date() - dt.timedelta(days=args.local_keep_days)).isoformat()
     expr, parts = _partitions(args.container, args.table)
     have = _b2_days(args.remote, args.chain, args.table)
-    report, kept, dropped = {}, [], []
-
+    rows, notes = {}, []
     for part in sorted(parts):
-        days = _month_days(part)
-        hot = [d for d in days if d > cutoff.isoformat()]
-        missing = [d for d in days if d not in have]
-        if hot:
-            kept.append(f"{part}: hot days on server ({hot[0]}..{hot[-1]})")
-            report[part] = "KEPT_HOT"
-        elif missing:
-            kept.append(f"{part}: B2 missing {len(missing)} day(s), first {missing[0]}")
-            report[part] = "KEPT_UNPROVEN"
-        else:
-            if args.drop:
-                _sh(
-                    [
-                        "docker",
-                        "exec",
-                        args.container,
-                        "clickhouse-client",
-                        "-q",
-                        f"ALTER TABLE {args.table} DROP PARTITION '{part}'",
-                    ],
-                    timeout=300,
-                )
-                dropped.append(part)
-                report[part] = "DROPPED"
-            else:
-                report[part] = "WOULD_DROP"
+        state, note = _classify_part(part, have, cutoff)
+        if state == "WOULD_DROP" and args.drop:
+            _sh(
+                [
+                    "docker",
+                    "exec",
+                    args.container,
+                    "clickhouse-client",
+                    "-q",
+                    f"ALTER TABLE {args.table} DROP PARTITION '{part}'",
+                ],
+                timeout=300,
+            )
+            state = "DROPPED"
+        rows[part] = state
+        if note:
+            notes.append(note)
 
     if args.json:
-        print(
-            json.dumps(
-                {"table": args.table, "partition_key": expr, "cutoff": cutoff.isoformat(), "partitions": report},
-                indent=1,
-            )
-        )
+        print(json.dumps({"table": args.table, "partition_key": expr, "cutoff": cutoff, "partitions": rows}, indent=1))
     else:
-        print(f"table={args.table} partition_key={expr} keep_days={args.local_keep_days} cutoff={cutoff}")
-        for part, state in report.items():
-            print(f"  {state:<12} {part}")
-        for line in kept:
+        _report(rows, expr, cutoff)
+        for line in notes:
             print(f"  note: {line}")
-    unproven = sum(1 for v in report.values() if v == "KEPT_UNPROVEN")
-    return 1 if unproven else 0
+    return 1 if any(v == "KEPT_UNPROVEN" for v in rows.values()) else 0
 
 
 if __name__ == "__main__":

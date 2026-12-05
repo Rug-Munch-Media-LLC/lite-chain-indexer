@@ -52,14 +52,55 @@ def _fetch(addrs: list[str]) -> list[dict]:
         return (json.loads(r.read()) or {}).get("pairs") or []
 
 
+def _collect(pairs: list[dict], by_addr: dict) -> list[str]:
+    best: dict[str, dict] = {}
+    for p in pairs:
+        base = ((p.get("baseToken") or {}).get("address") or "").lower()
+        if base in by_addr and base not in best:
+            best[base] = p
+    lines = []
+    for addr, p in best.items():
+        chain, raw = by_addr[addr]
+        info = p.get("info") or {}
+        socials = {x.get("type", ""): _ok(x.get("url", "")) for x in info.get("socials") or []}
+        websites = [_ok(w.get("url", "")) for w in info.get("websites") or []]
+        lines.append(
+            json.dumps(
+                {
+                    "chain": chain,
+                    "token_address": raw,
+                    "icon_url": _ok(info.get("imageUrl", "")),
+                    "website": next((w for w in websites if w), ""),
+                    "twitter": socials.get("twitter", ""),
+                    "telegram": socials.get("telegram", ""),
+                    "source": "dexscreener",
+                }
+            )
+        )
+    return lines
+
+
+def _emit(lines: list[str]) -> bool:
+    if not lines:
+        return True
+    proc = subprocess.run(
+        CH + ["--query", "INSERT INTO wallet_memory.token_socials FORMAT JSONEachRow"],
+        input="\n".join(lines),
+        text=True,
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        print(proc.stderr[:200], file=sys.stderr)
+    return proc.returncode == 0
+
+
 def main() -> int:
     todo = _rows()
     if not todo:
         print("nothing to enrich")
         return 0
     by_addr = {a.lower(): (c, a) for c, a in todo}
-    written = 0
-    errors = 0
+    written = errors = 0
     for i in range(0, len(todo), 10):
         chunk = todo[i : i + 10]
         time.sleep(0.35)
@@ -69,43 +110,11 @@ def main() -> int:
             errors += 1
             print(f"batch failed: {exc}", file=sys.stderr)
             continue
-        best: dict[str, dict] = {}
-        for p in pairs:
-            base = ((p.get("baseToken") or {}).get("address") or "").lower()
-            if base in by_addr and base not in best:
-                best[base] = p
-        lines = []
-        for addr, p in best.items():
-            chain, raw = by_addr[addr]
-            info = p.get("info") or {}
-            socials = {s.get("type", ""): _ok(s.get("url", "")) for s in info.get("socials") or []}
-            websites = [_ok(w.get("url", "")) for w in info.get("websites") or []]
-            lines.append(
-                json.dumps(
-                    {
-                        "chain": chain,
-                        "token_address": raw,
-                        "icon_url": _ok(info.get("imageUrl", "")),
-                        "website": next((w for w in websites if w), ""),
-                        "twitter": socials.get("twitter", ""),
-                        "telegram": socials.get("telegram", ""),
-                        "source": "dexscreener",
-                    }
-                )
-            )
-        if not lines:
-            continue
-        proc = subprocess.run(
-            CH + ["--query", "INSERT INTO wallet_memory.token_socials FORMAT JSONEachRow"],
-            input="\n".join(lines),
-            text=True,
-            capture_output=True,
-        )
-        if proc.returncode == 0:
+        lines = _collect(pairs, by_addr)
+        if _emit(lines):
             written += len(lines)
         else:
             errors += 1
-            print(proc.stderr[:200], file=sys.stderr)
     print(f"enriched {written} tokens ({errors} error(s))")
     return 1 if errors else 0
 
