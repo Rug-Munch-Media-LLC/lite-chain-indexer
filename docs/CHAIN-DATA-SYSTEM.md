@@ -11,8 +11,10 @@ nothing shows why.
 
 ## 1. The one-sentence goal
 
-> Hold ~90 days of chain data ourselves at zero marginal cost, serve anything older from
-> free public lakes, and never be unable to answer a trace because a provider quota ran out.
+> Hold **no** chain history ourselves long-term: every supported chain's 90-day window
+> lives permanently on B2, filled from the free public lakes and then rolled one day at a
+> time. Local storage is live/hot only for scan access and is evicted once the day is
+> proven on B2 — and we are never unable to answer a trace because a provider quota ran out.
 
 Everything below is in service of that sentence.
 
@@ -37,25 +39,67 @@ A backfill that uses RPC is a backfill we paid for. A backfill that uses the lak
 
 ---
 
-## 3. The lake inventory (5 providers — only ONE is BigLake)
+## 3. The lake inventory — FILL sources (live, 2026-12-05)
 
-From `lite_indexer/lakes/registry.py`:
+This supersedes the earlier "5 providers" table, which undercounted by collapsing
+multi-account providers into one rung each. Read from `lite_indexer/lakes/registry.py`
+plus the deployed lite-indexer env file (key NAMES only, never values):
 
-| provider | kind | serves | limits |
-|---|---|---|---|
-| `aws-eth` | S3 anonymous | eth `token_transfers`, `traces` | 10 rps |
-| `aws-sonarx-base` | S3 anonymous | base `transfers`, `traces` | 10 rps |
-| `aws-sonarx-arbitrum` | S3 anonymous | arbitrum `transfers`, `traces` | 10 rps |
-| `sqd` | http/api | full-history EVM internals via SQD portal traces | 2 rps, 5000/day |
-| `bigquery` | **gcp/bigquery** | eth transactions/token_transfers/blocks/contracts/logs + solana | 1 rps, 1000/day, 1 TiB |
+| source | kind | accounts | serves | limits |
+|---|---|---|---|---|
+| `bigquery` (GCP) | bigquery | **4 service-account projects** (`BIGQUERY_ACCOUNTS`) | eth transactions/token_transfers/blocks/contracts/logs, solana, plus 20 `crypto_*` public datasets | 1 rps / 1000 req / 1 TiB **per account** → ~4000 req/day |
+| `aws-public-blockchain` | S3 anonymous | 1 | eth `token_transfers`, `traces` | 10 rps |
+| `aws sonarx` ("Sonar") | S3 anonymous | 1 | base + arbitrum **full sets** (approvals, blocks, logs, receipts, traces, transactions, transfers, transactions_failed) | 10 rps |
+| `goldsky` | subgraph/edge | **2 accounts** (`GOLDSKY_API_KEY` + `_2`, `GOLDSKY_EDGE_API_KEY` + `_2`) | per-chain subgraph datasets | per-account quota |
+| `envio` / HyperSync | http | `ENVIO_API_TOKEN` + `ENVIO_RPC_TOKEN` | per-chain history, RPC-grade | free tier |
+| `indexed.xyz` | clickhouse+goldsky | access/secret keys | free public ClickHouse service | keyless meter |
+| `sqd` (Subsquid) | http/api | `SQD_API_KEY` | full-history EVM internals/traces | 2 rps, 5000/day |
+| our ClickHouse | local | — | hot/live ingest for scan access | local disk only |
+| B2 `rmi-chain-data` | object store | — | **the product: the 90-day rolling window** | permanent |
 
-**"4 BigLake providers" means 4 GCP service-account PROJECTS rotating against the single
-`bigquery` provider** — `gen-lang-client-0708984505`, `cryptorugmunch`, `crm-check-492506`,
-`friendly-maker-497404-u5`. That rotation is what turns a 1000-requests/day quota into ~4000.
+**RPC is a different resource class and a much larger estate** — `lite_indexer/rpc/`
+carries the tap providers (ALCHEMY, ANKR, BLOCKPI ×14 chains, BLOCKVISION, CHAINLOV,
+CHAINSTACK, DRPC, DWELLIR ×6 Hyperliquid, GETBLOCK, HELIUS, INFURA, LIQUIFY, MORALIS,
+NODEREAL, NOWNODES, ONERPC, ONFINALITY, QUICKNODE, ROUTEMESH, SPECTRUM,
+TENDERLY, THIRDWEB, TRONGRID, UNIBLOCK, W3NODE, WEBSHARE, RPC_PROXY). RPC keeps us
+current; the lakes above fill the past. A backfill that uses RPC is a backfill we paid for.
 
-**SQD is not a BigLake source.** It is its own leg with its own key (`SQD_API_KEY`). Asking
-"is subsquid a biglake source" has a precise answer: no — they are adjacent rungs of the same
-cascade, and SQD is used for internals/traces that BigQuery's public dataset does not carry.
+---
+
+## 3b. The fill gate — 90 days on B2 for ALL chains BEFORE daily indexing
+
+Operator directive 2026-12-05, in order:
+
+1. **Phase 1 — fill.** Every supported chain (`strategies.SUPPORTED_CHAINS`, 21 today)
+   reaches **90/90 days on B2** at `biglake/<chain>/<dataset>/<day>/`, filled from the
+   rotated lake sources above and normalised into the **canonical `archive_specs`
+   schema** — the same tables LCI writes (`evm_transfers`, `internal_transfers`,
+   `dex_events`; eth `token_transfers`, `traces`). Backfill and live ingest must be the
+   same shape or the handover is a re-ingest.
+2. **Phase 2 — rolling.** Only when every chain is 90/90, LCI runs daily: **add one day,
+   remove one day**, so the 90-day window lives **permanently on B2**. Local ClickHouse
+   holds live/hot only and is evicted once the day is proven in B2 (`lake-evict`;
+   `KEPT_PRE_ARCHIVE` protects pre-archive days).
+3. **The gate of record** is `lake-coverage --days 90 --target 90`: it exits 1 on any
+   missing chain/dataset/day, and `lake-coverage.timer` (05:20) runs it daily with
+   `OnFailure=alert-webhook.service`.
+
+**Measured 2026-12-05 (B2 day directories present):**
+
+| chain | evm_transfers | internal_transfers | dex_events | status |
+|---|---|---|---|---|
+| ethereum | `token_transfers` 90/90 · `traces` 90/90 | — | — | **DONE — the reference** |
+| arbitrum | 32 | 5 | 15 | fill needed |
+| polygon | 35 | — | 50 | fill needed |
+| base | 25 | 27 | 14 | fill needed |
+| bsc | 11 | — | 9 | fill needed |
+| the other 16 supported chains | 0 | 0 | 0 | not started |
+
+**Rotation rules for the fill:** per `(chain, dataset, day)` pick by capability, free
+first — anonymous AWS / sonarx → Goldsky (×2) → BigQuery (×4 projects) → indexed.xyz →
+SQD → Envio — bounded to 3 attempts per day with fallthrough, and record the winning
+source in the day ledger so a re-fill is deterministic. **One chain at a time:** the
+I/O gate fails above PSI-io 20 (measured 29.26 on 2026-12-05 with parallel exports).
 
 ---
 
