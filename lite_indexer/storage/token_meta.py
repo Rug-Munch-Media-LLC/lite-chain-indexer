@@ -138,6 +138,58 @@ async def upsert_token_meta(
         return False
 
 
+async def upsert_token_meta_bulk(
+    ch_client: Any,
+    chain: str,
+    tokens: list[tuple[str, str | None, str | None, int]],
+) -> int:
+    """Insert many tokens' metadata in ONE statement. Returns rows accepted.
+
+    WHY THIS EXISTS. MEASURED 2026-11-28 on the live indexer: 305,321 separate
+    ``INSERT ... VALUES`` statements in 24 hours, each carrying exactly ONE row
+    into ``token_meta_ref``. In a MergeTree every one of those becomes a part,
+    and parts are rewritten as they merge, so ClickHouse recorded
+    **160.5 billion rows merged against 5.6 billion inserted - a 28.7x write
+    amplification**, 13.7 TB written in 12 days (the single largest writer on
+    the host, and the cause of the remaining IO pressure).
+
+    The caller already deduplicated per batch (``_wallet_token_meta`` builds a
+    ``seen_tokens`` dict) and then looped a single-row upsert per token, so the
+    batching work was being thrown away one row above the insert. This function
+    takes the whole deduplicated set at once.
+
+    Args:
+        ch_client: ClickHouse client.
+        chain: Chain name.
+        tokens: ``[(token_address, symbol, name, first_seen_block), ...]``.
+
+    Returns:
+        Rows accepted (0 on an empty input or a transient failure).
+    """
+    if not tokens:
+        return 0
+    now = datetime.now(UTC)
+    rows = [
+        (chain, addr, sym or "", nm or "", None, block or 0, now)
+        for addr, sym, nm, block in tokens
+    ]
+    try:
+        ch_client.execute(  # nosemgrep: formatted-sql-query — identifiers are module constants; values parameterized
+            f"INSERT INTO {CH_TOKEN_META_TABLE} ({', '.join(_INSERT_COLUMNS)}) VALUES",
+            rows,
+        )
+        metrics_incr("token_meta_upserts", len(rows))
+        return len(rows)
+    except Exception as exc:  # noqa: BLE001 — cache write is best-effort
+        logger.debug(
+            "token_meta_bulk_upsert_failed",
+            chain=chain,
+            count=len(rows),
+            error=str(exc)[:80],
+        )
+        return 0
+
+
 async def resolve_token_meta(
     ch_client: Any,
     chain: str,

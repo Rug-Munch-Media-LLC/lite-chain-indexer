@@ -158,6 +158,19 @@ disable_error_code = ["attr-defined", "no-untyped-call"]
 minversion = "8.0"
 asyncio_mode = "auto"
 testpaths = ["tests"]
+# 2,846 tests ran SERIALLY by default - 16 cores with 15 idle - which is why the
+# suite took 6+ minutes and why every caller reached for a 700 s timeout to hide
+# it. `-n` here makes parallel the default rather than something a human has to
+# remember. `--timeout` bounds a hung test so a stall fails fast and names itself
+# instead of consuming the whole job budget.
+# `-m "not smoke"` is the missing half: the smoke marker has always EXISTED and
+# tests have always been marked with it, but nothing ever deselected them, so
+# live-network tests ran inside the unit suite. MEASURED 2026-11-28:
+# test_hyperliquid_tip_hash_endpoint dials a real RPC endpoint and FAILED under
+# 8-way parallelism (it passed serially only because it got there first) - a live
+# test in a unit run is flaky by construction, and "flaky under load" is exactly
+# how a suite stops being trusted. Run them deliberately with `-m smoke`.
+addopts = "-n 8 --timeout=120 --timeout-method=thread -m \"not smoke\""
 markers = [
     "smoke: integration smoke tests requiring external services (CH_HOST/RPC_URL)",
 ]

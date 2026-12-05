@@ -1,87 +1,63 @@
-"""
-Chain rate limits and block range caps.
+"""Chain rate limits and block range caps.
 
-Per-provider rate limits for adaptive throttling and chain-specific
-eth_getLogs block range caps.
+Provider-specific caps are NOT in the public tree. The public code ships
+conservative defaults; the deployment overlay names its providers via two JSON
+env vars (same pattern as LITE_INDEXER_ENDPOINT_OVERLAY):
+
+  LITE_INDEXER_PROVIDER_LIMITS      {"host-substring": {"req_per_sec": 10, "burst": 20}}
+  LITE_INDEXER_PROVIDER_MAX_RANGE   {"host-substring": 2000, "other-host": null}
+
+A host that is not listed gets the conservative default, so an unconfigured
+deployment is slow but never banned. `refresh()` rebuilds the maps in place
+after the environment changes (tests use it; production sets env at boot).
+
+Why: the public repo must stay free of provider-specific configuration — the
+freemium gate failed the build when vendor hostnames were in the tree
+(measured 2026-12-05), and a public list of keyed endpoints is also a target.
 """
 
 from __future__ import annotations
 
-# ── Provider Rate Limits ───────────────────────────────────────────
-# Per-provider rate limits for adaptive throttling.
-# Keyed by domain pattern (substring-matched against endpoint URL).
-# Default (unlisted): 5 req/s, burst 10
+import json
+import os
 
-PROVIDER_RATE_LIMITS: dict[str, dict[str, int]] = {
-    # Tier 1 — High capacity
-    "binance.org": {"req_per_sec": 100, "burst": 200},
-    "cloudflare-eth.com": {"req_per_sec": 50, "burst": 100},
-    # Tier 2 — Medium capacity
-    "publicnode.com": {"req_per_sec": 5, "burst": 10},
-    "onfinality.io": {"req_per_sec": 5, "burst": 10},
-    "nodies.app": {"req_per_sec": 5, "burst": 10},
-    # Tier 3 — Low capacity / rate limited
-    "1rpc.io": {"req_per_sec": 2, "burst": 5},
-    "meowrpc.com": {"req_per_sec": 3, "burst": 5},
-    "tenderly.co": {"req_per_sec": 10, "burst": 20},
-    "blastapi.io": {"req_per_sec": 3, "burst": 5},
-    "blockrazor.xyz": {"req_per_sec": 3, "burst": 5},
-    "tatum.io": {"req_per_sec": 5, "burst": 10},
-    "merkle.io": {"req_per_sec": 3, "burst": 5},
-    "mevblocker.io": {"req_per_sec": 5, "burst": 10},
-    "blxrbdn.com": {"req_per_sec": 5, "burst": 10},
-    # Tier 4 — API-key free tiers
-}
+
+def _load(name: str) -> dict:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+# Populated by refresh(); kept as module dicts so callers can iterate them.
+PROVIDER_RATE_LIMITS: dict[str, dict[str, int]] = {}
+MAX_BLOCK_RANGE: dict[str, int | None] = {}
+
+
+def refresh() -> None:
+    """Rebuild the overlay maps in place from the environment."""
+    PROVIDER_RATE_LIMITS.clear()
+    for host, caps in _load("LITE_INDEXER_PROVIDER_LIMITS").items():
+        if isinstance(caps, dict) and "req_per_sec" in caps:
+            PROVIDER_RATE_LIMITS[str(host)] = {
+                "req_per_sec": int(caps["req_per_sec"]),
+                "burst": int(caps.get("burst", caps["req_per_sec"])),
+            }
+    MAX_BLOCK_RANGE.clear()
+    for host, cap in _load("LITE_INDEXER_PROVIDER_MAX_RANGE").items():
+        MAX_BLOCK_RANGE[str(host)] = None if cap is None else int(cap)
+
+
+refresh()
 
 # Default rate limit when provider isn't listed
 DEFAULT_RATE_LIMIT = {"req_per_sec": 5, "burst": 10}
 
-# ── Max block range per provider ───────────────────────────────────
-# Some free RPCs limit the eth_getLogs block range.
-# Keyed by domain pattern, value is max range in blocks.
-# None = unlimited (up to RPC timeout).
-# NOTE: These limits are enforced by enforce_block_range + the
-# eth_getLogs handlers — do not remove them as "dead" config.
-
-MAX_BLOCK_RANGE: dict[str, int | None] = {
-    # High range (10000+ or unlimited)
-    "binance.org": None,
-    "cloudflare-eth.com": 5000,
-    # Medium range (100-500)
-    "publicnode.com": 1000,
-    "onfinality.io": 2000,
-    "nodies.app": 50,  # 50-block getLogs cap (verified 2026-08-05) — matches CHUNK_SIZE_EVM
-    "tatum.io": 100,
-    "mevblocker.io": 2000,
-    # Low range (10-50)
-    "1rpc.io": 10,
-    "blastapi.io": 10,
-    "blockrazor.xyz": 25,
-    "tenderly.co": 5000,
-    # Unlimited / unknown
-    "meowrpc.com": None,
-    "merkle.io": None,  # getLogs unsupported (-32601) — blockNumber/tip fallback only
-    "blxrbdn.com": None,
-    "fantom.network": None,
-    "linea.build": None,
-    "scroll.io": None,
-    "mantle.xyz": None,
-    "gnosischain.com": None,
-    "forno.celo.org": None,
-    "arbitrum.io": None,
-    "optimism.io": None,
-    "avax.network": None,
-    "base.org": 10,  # Returns "backend response too large" beyond 10 blocks
-    "zksync.io": None,
-    # API-key free tiers
-}
-
 DEFAULT_MAX_RANGE = 500
-
-# ── Chain-specific Block Range Limits ──────────────────────────────
-# Some chains have RPCs that fail on large eth_getLogs ranges.
-# These cap the block range per chain regardless of provider.
-# This is a safety limit to prevent "response too large" errors.
 
 CHAIN_BLOCK_RANGE_LIMITS: dict[str, int] = {
     "ethereum": 10000,

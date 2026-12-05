@@ -334,9 +334,18 @@ async def test_write_wallet_features_full() -> None:
     assert stats["holder_balance_updates"] == 3  # (A,X) -100, (A,Y) +70, (A,Z) +30
     assert stats["holder_balances_mv_ready"] == 1
 
-    # Token meta: one insert per unique token.
+    # Token meta: ONE insert for the whole batch (2 rows), exactly like the
+    # holder-balances path below. It used to be one INSERT per unique token,
+    # which produced 305,321 single-row inserts/day on the live indexer and a
+    # 28.7x ClickHouse write amplification (160.5B rows merged vs 5.6B inserted,
+    # 13.7 TB written in 12 days). Batching is the fix, so the assertion now
+    # pins the BATCH, not the loop.
     token_meta_inserts = [q for q in client.queries if q.startswith("INSERT INTO wallet_memory.token_meta_ref")]
-    assert len(token_meta_inserts) == 2
+    assert len(token_meta_inserts) == 1, (
+        f"token_meta must ride ONE INSERT per batch, got {len(token_meta_inserts)}"
+    )
+    token_meta_rows = client.params[client.queries.index(token_meta_inserts[0])]
+    assert len(token_meta_rows) == 2, "both unique tokens ride the one INSERT"
 
     # Balance cache: three distinct holders written, X's self-transfer
     # produced no extra (B,X) update.

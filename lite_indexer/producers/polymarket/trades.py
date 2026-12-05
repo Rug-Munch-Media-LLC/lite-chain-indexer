@@ -9,6 +9,7 @@ an overlapping replay costs no duplication.
 from __future__ import annotations
 
 import datetime as dt
+from typing import Any
 
 from lite_indexer.logging import get_logger
 from lite_indexer.producers.polymarket.http import DATA_API, fetch_json
@@ -20,24 +21,48 @@ PAGE = 500
 MAX_PAGES = 6
 
 
+def _page(http, cursor: str | None) -> dict:
+    params: dict[str, str] = {"limit": PAGE, "takerOnly": "true"}
+    if cursor:
+        params["cursor"] = cursor
+    return fetch_json(http, f"{DATA_API}/trades", params)
+
+
+def _absorb(seen: dict[tuple, tuple], batch: list[tuple]) -> bool:
+    """Merge one page; True when the caller should stop paging."""
+    for row in batch:
+        seen[(row[0], row[1], row[2], row[3], row[7])] = row
+    return len(batch) < PAGE
+
+
+def _done(batch: list[tuple], since: dt.datetime | None) -> bool:
+    """A short page or one crossing ``since`` ends the walk."""
+    if len(batch) < PAGE:
+        return True
+    return since is not None and min(row[1] for row in batch) <= since
+
+
+def _cursor(payload: Any) -> tuple[str | None, bool]:
+    pagination = (payload.get("pagination") if isinstance(payload, dict) else None) or {}
+    return pagination.get("next_cursor") or None, bool(pagination.get("has_more"))
+
+
 def collect(http, since: dt.datetime | None, max_pages: int = MAX_PAGES) -> list[tuple]:
-    """Trades to write: every page newer than ``since`` (all pages when None)."""
+    """Trades to write: every page newer than ``since`` (all pages when None).
+
+    v2 is CURSOR-ONLY (offset is 400); the token lives under
+    payload.pagination.next_cursor and has_more says whether to continue.
+    """
     seen: dict[tuple, tuple] = {}
-    for page in range(max_pages):
-        payload = fetch_json(
-            http,
-            f"{DATA_API}/trades",
-            {"limit": PAGE, "offset": page * PAGE, "takerOnly": "true"},
-        )
+    cursor: str | None = None
+    for _page_no in range(max_pages):
+        payload = _page(http, cursor)
         batch = trade_rows(payload)
-        if not batch:
+        if not batch or _done(batch, since):
             break
-        for row in batch:
-            seen[(row[0], row[1], row[2], row[3], row[7])] = row
-        oldest = min(row[1] for row in batch)
-        if since is not None and oldest <= since:
-            break
-        if len(batch) < PAGE:
+        _absorb(seen, batch)
+        cursor, has_more = _cursor(payload)
+        if not cursor or not has_more:
             break
     rows = list(seen.values())
     if since is not None:

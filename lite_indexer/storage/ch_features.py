@@ -18,17 +18,29 @@ from lite_indexer.storage.balance_cache import (
 )
 from lite_indexer.storage.ch_errors import require_client
 from lite_indexer.storage.projections import ensure_wallet_projection
-from lite_indexer.storage.token_meta import ensure_token_meta_table, upsert_token_meta
+from lite_indexer.storage.token_meta import (
+    ensure_token_meta_table,
+    upsert_token_meta_bulk,
+)
 from lite_indexer.storage.writer_api import WriterApi
 
 logger = get_logger(__name__)
 
 
 async def _wallet_token_meta(client: Any, chain: str, events: list[dict[str, Any]]) -> int:
-    """Upsert one token_meta_ref row per unique token in the batch.
+    """Upsert token_meta_ref in ONE statement per batch.
 
     ReplacingMergeTree makes re-upserts across batches a harmless no-op,
     so no existence check is needed. Returns the unique-token count.
+
+    THIS WAS ONE INSERT PER TOKEN. The deduplication below was correct and then
+    wasted: it built ``seen_tokens`` and immediately looped a single-row insert
+    per entry. MEASURED 2026-11-28 on the live indexer, that produced 305,321
+    separate INSERT statements in 24 h and ClickHouse recorded 160.5 BILLION rows
+    merged against 5.6 billion inserted - a 28.7x write amplification, 13.7 TB
+    written in 12 days, the largest single writer on the host and the remaining
+    source of IO pressure. In a MergeTree each single-row insert becomes a part
+    that later merges rewrite, so batching is the whole fix.
     """
     seen_tokens: dict[str, dict[str, Any]] = {}
     for event in events:
@@ -39,15 +51,13 @@ async def _wallet_token_meta(client: Any, chain: str, events: list[dict[str, Any
                 "name": event.get("tokenName"),
                 "block": event.get("blockNumber") or 0,
             }
-    for token_address, meta in seen_tokens.items():
-        await upsert_token_meta(
-            client,
-            chain,
-            token_address,
-            meta["symbol"],
-            meta["name"],
-            first_seen_block=meta["block"],
-        )
+    if not seen_tokens:
+        return 0
+    await upsert_token_meta_bulk(
+        client,
+        chain,
+        [(addr, meta["symbol"], meta["name"], meta["block"]) for addr, meta in seen_tokens.items()],
+    )
     return len(seen_tokens)
 
 
