@@ -63,15 +63,18 @@ def _markets(limit: int) -> list[dict]:
     return out[:limit]
 
 
-def _events(limit: int) -> list[dict]:
-    out, offset = [], 0
-    while len(out) < limit:
-        page = _get("/events", {"limit": 100, "offset": offset})
-        if not page:
-            break
-        out.extend(page)
-        offset += len(page)
-    return out[:limit]
+def _events_from_markets(markets: list[dict]) -> list[dict]:
+    """Gamma /events answers 406 to anonymous GET for every Accept variant
+    (measured 2026-12-05), but every market row carries its event(s). Deriving
+    events from the markets payload needs no second endpoint and cannot drift
+    from the catalogue it describes."""
+    seen: dict[str, dict] = {}
+    for market in markets:
+        for event in market.get("events") or []:
+            eid = str(event.get("id") or event.get("slug") or "")
+            if eid and eid not in seen:
+                seen[eid] = event
+    return list(seen.values())
 
 
 def _exists(remote_path: str) -> bool:
@@ -104,7 +107,8 @@ def main() -> int:
     args = ap.parse_args()
 
     day = args.date or (dt.datetime.now(dt.UTC).date() - dt.timedelta(days=1)).isoformat()
-    plan = {"markets": _markets(args.markets_limit), "events": _events(args.events_limit)}
+    markets = _markets(args.markets_limit)
+    plan = {"markets": markets, "events": _events_from_markets(markets)}
     written = errors = 0
     for name, rows in plan.items():
         if not rows:

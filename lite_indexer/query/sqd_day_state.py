@@ -83,4 +83,15 @@ def day_block_range(src: Any, chain: str, table: str, day: dt.date) -> tuple[int
     """
     from lite_indexer.query.sqd_day import day_block_range as _range
 
-    return _range(src, chain, table, day)
+    # The lower layer takes (src, dataset, day, head): resolve both here so no
+    # caller has to know the dataset mapping or fetch the head itself. Passing
+    # (chain, table) straight through was a latent TypeError -- `day` became the
+    # table name and day_bounds() rejected it (measured 2026-12-05).
+    dataset = src.EVM_DATASETS[chain]
+    head = src.head(dataset)
+    if head is None:
+        raise RuntimeError(f"SQD head unavailable for dataset {dataset} ({chain})")
+    rng = _range(src, dataset, day, head)
+    if rng is None:
+        raise RuntimeError(f"no blocks for {chain} {table} on {day}")
+    return rng
