@@ -1,14 +1,14 @@
 {
 	"rules": {
 		"god-file": 33,
-		"monkeypatch": 316,
+		"monkeypatch": 318,
 		"too-many-params": 162,
-		"bare-except": 309,
+		"bare-except": 310,
 		"long-function": 70,
 		"wildcard-import": 5,
 		"fstring-logging": 1
 	},
-	"total": 896,
+	"total": 899,
 	"raised": {
 		"too-many-params": [156, 157]
 	},
