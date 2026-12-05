@@ -19,7 +19,9 @@ from lite_indexer.logging import get_logger
 logger = get_logger(__name__)
 
 GAMMA_API = "https://gamma-api.polymarket.com"
-DATA_API = "https://data-api.polymarket.com"
+# 2026-12-05: v1 was RETIRED (HTTP 410 "Data API v1 has been retired"); the live
+# surface is /v2 (measured: /v2/trades 200). Keep the host, move the version segment.
+DATA_API = "https://data-api.polymarket.com/v2"
 
 TIMEOUT = httpx.Timeout(20.0, connect=5.0)
 MIN_INTERVAL = 0.25  # 4 req/s ceiling

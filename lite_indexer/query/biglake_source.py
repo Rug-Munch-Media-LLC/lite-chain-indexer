@@ -36,7 +36,6 @@ import argparse
 import json
 import os
 import re
-import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
@@ -75,6 +74,10 @@ class BigLakeSource:
     TABLE_MAP: dict[str, str] = {
         "evm_transfers": "token_transfers",
         "internal_transfers": "traces",
+        # Factory launches (PoolCreated / TokenCreated / initialize) live in logs;
+        # a token created BY a factory has no CREATE trace of its own, so the log
+        # is the only place the launch (and its tx sender) can be recovered.
+        "evm_logs": "logs",
     }
 
     def __init__(
@@ -283,11 +286,68 @@ def _cmd_transfers(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_backfill(args: argparse.Namespace) -> int:
-    """Export full date partitions to Parquet; optionally mirror to B2.
+def _stage_partition(src, table: str, day: str) -> tuple[str, str]:
+    """(sql, local_path) for one date partition — module level, so the gate can
+    measure it and the lake use case gets a plain callable port."""
+    outdir = f"/tmp/biglake/eth/{table}/date={day}"
+    os.makedirs(outdir, exist_ok=True)
+    outfile = f"{outdir}/data.parquet"
+    sql = (
+        f"COPY (SELECT * FROM read_parquet('{src.S3_BASE}/{table}/"  # nosemgrep: constants + validated dates
+        f"date={day}/*.parquet', hive_partitioning=true, union_by_name=true)) "
+        f"TO '{outfile}' (FORMAT PARQUET)"
+    )
+    return sql, outfile
 
-    Target prefix: ``b2-crypt:chain-data/biglake/eth/<table>/date=<d>/data.parquet``
+
+def _publish_partition(to_b2: bool, local: str, uri: str, keep_local: bool) -> int:
+    """Upload+verify+torch when mirroring; size-only when running local."""
+    from lite_indexer.lake.probe import remote_bytes
+    from lite_indexer.lake.publish import PublishPorts
+    from lite_indexer.lake.publish import publish as publish_partition
+
+    if not to_b2:
+        return os.path.getsize(local)
+    return publish_partition(local, uri, keep_local=keep_local, ports=PublishPorts(remote_bytes=remote_bytes))
+
+
+def _lake_ports(src, table: str, min_free_gb: float, *, to_b2: bool):
+    """Bind the lake use case to the AWS eth adapter (DuckDB over public S3).
+
+    The adapter owns the source shape; the lake owns skip/space/export/publish and
+    the verified local torch. Nothing here re-implements either policy.
     """
+    from functools import partial
+
+    from lite_indexer.lake.backfill import BackfillPorts
+    from lite_indexer.lake.export import export_partition
+    from lite_indexer.lake.probe import remote_bytes
+    from lite_indexer.lake.space import ensure_free_space
+
+    con = src.connection()
+    con.execute("SET memory_limit='3GB'")
+    con.execute("SET threads=2")
+    con.execute("SET preserve_insertion_order=false")
+    con.execute("SET temp_directory='/tmp/duckdb_spill'")
+
+    return BackfillPorts(
+        stage=partial(_stage_partition, src, table),
+        export=lambda sql, path: export_partition(con, sql, path),
+        publish=partial(_publish_partition, to_b2),
+        remote_bytes=remote_bytes,
+        ensure_space=partial(ensure_free_space, "/tmp", min_free_gb),
+    )
+
+
+def _cmd_backfill(args: argparse.Namespace) -> int:
+    """Export full date partitions to the 90-day lake; B2 is the archive.
+
+    Target prefix: ``rugmunch-b2:rmi-chain-data/biglake/eth/<table>/date=<d>/data.parquet``.
+    Skip-existing, free-space guard, verified upload and the local torch all live
+    in ``lite_indexer.lake`` (one use case, one test suite).
+    """
+    from lite_indexer.lake.backfill import BackfillSpec, backfill_dates
+
     src = BigLakeSource()
     if not src.available():
         print("biglake unavailable", file=sys.stderr)  # noqa: T201
@@ -298,44 +358,28 @@ def _cmd_backfill(args: argparse.Namespace) -> int:
         print("--dates is required (YYYY-MM-DD ...)", file=sys.stderr)  # noqa: T201
         return 2
     rc = 0
-    con = src.connection()
     for table in tables:
         biglake_table = BigLakeSource.TABLE_MAP.get(table)
         if biglake_table is None and table in BigLakeSource.TABLE_MAP.values():
-            biglake_table = table  # raw lake name (token_transfers/traces) also accepted
+            biglake_table = table
         if not biglake_table:
             print(f"skip unsupported table: {table}", file=sys.stderr)  # noqa: T201
             rc = 2
             continue
-        for d in dates:
-            outdir = f"/tmp/biglake/eth/{biglake_table}/date={d}"  # nosec B108
-            os.makedirs(outdir, exist_ok=True)
-            outfile = f"{outdir}/data.parquet"
-            print(f"export {biglake_table} {d} → {outfile}")  # noqa: T201
-            con.execute(
-                f"COPY (SELECT * FROM read_parquet('{src.S3_BASE}/{biglake_table}/"  # nosemgrep: formatted-sql-query — constants + validated dates
-                f"date={d}/*.parquet', hive_partitioning=true, union_by_name=true)) "
-                f"TO '{outfile}' (FORMAT PARQUET)"
-            )
-            size_mb = os.path.getsize(outfile) / 1e6
-            print(f"  written {size_mb:.1f} MB")  # noqa: T201
-            if args.to_b2:
-                dest = f"b2-crypt:chain-data/biglake/eth/{biglake_table}/date={d}/data.parquet"
-                proc = subprocess.run(
-                    ["rclone", "copyto", outfile, dest],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                ok = proc.returncode == 0
-                print(f"  rclone → {dest}: {'OK' if ok else 'FAILED ' + proc.stderr[:200]}")  # noqa: T201
-                if not ok:
-                    rc = 1
+        spec = BackfillSpec(
+            chain="ethereum",
+            table=biglake_table,
+            dates=tuple(dates),
+            keep_local=args.keep_local,
+            min_free_gb=args.min_free_gb,
+            force=args.force or not args.skip_existing,
+        )
+        rc |= backfill_dates(spec, _lake_ports(src, biglake_table, args.min_free_gb, to_b2=args.to_b2))
     return rc
 
 
 def _silence_console_logs() -> None:
-    """CLI stdout must stay machine-parseable (JSON only); logs go to stderr."""
+    """CLI stdout must stay machine-parseable; logs go to stderr (loguru off)."""
     try:
         from loguru import logger as _loguru
 
@@ -363,7 +407,27 @@ def _cli() -> int:
         help="evm_transfers|internal_transfers (raw: token_transfers|traces), comma-separated",
     )
     p_bf.add_argument("--dates", nargs="*", required=True)
-    p_bf.add_argument("--to-b2", action="store_true", help="mirror to b2-crypt:chain-data/biglake/...")
+    p_bf.add_argument(
+        "--to-b2", action="store_true", help="mirror to rugmunch-b2:rmi-chain-data/biglake/... (90-day lifecycle)"
+    )
+    p_bf.add_argument(
+        "--keep-local",
+        action="store_true",
+        help="keep the local staging parquet after a successful upload (default: delete it)",
+    )
+    p_bf.add_argument(
+        "--skip-existing",
+        action="store_true",
+        default=True,
+        help="skip a date whose object already exists in B2 (default on)",
+    )
+    p_bf.add_argument("--force", action="store_true", help="re-export even when B2 already has the date")
+    p_bf.add_argument(
+        "--min-free-gb",
+        type=float,
+        default=40.0,
+        help="refuse to start an export when /tmp has less than this (default 40)",
+    )
     p_bf.set_defaults(fn=_cmd_backfill)
 
     args = parser.parse_args()

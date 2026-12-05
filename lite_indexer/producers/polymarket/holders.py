@@ -24,7 +24,7 @@ def collect(http, condition_ids: list[str], asof: dt.datetime, limit: int = PER_
     rows: list[tuple] = []
     for condition_id in condition_ids[:MAX_MARKETS]:
         try:
-            payload = fetch_json(http, f"{DATA_API}/holders", {"market": condition_id, "limit": limit})
+            payload = fetch_json(http, f"{DATA_API}/holders", {"condition": condition_id, "limit": limit})
         except ProviderError as exc:
             logger.warning("polymarket_holders_skipped", market=condition_id, error=str(exc)[:200])
             continue

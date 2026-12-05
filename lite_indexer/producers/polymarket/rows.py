@@ -51,6 +51,21 @@ HOLDER_COLUMNS = (
 )
 
 
+def _items(payload: Any) -> list[Any]:
+    """v2 wraps lists in {"data": [...]}; v1 returned a bare list."""
+    if isinstance(payload, dict):
+        return payload.get("data") or payload.get("holders") or []
+    return payload or []
+
+
+def _pick(row: dict, *names: str) -> Any:
+    """First present key among snake_case (v2) and camelCase (v1)."""
+    for name in names:
+        if name in row and row[name] not in (None, ""):
+            return row[name]
+    return None
+
+
 def _f(value: Any) -> float:
     try:
         return float(value)
@@ -85,26 +100,26 @@ def _parse_dt(value: Any) -> dt.datetime | None:
 def trade_rows(payload: Any) -> list[tuple]:
     """pm_trades rows, keyed by (condition_id, ts, proxy_wallet, asset, size)."""
     seen: dict[tuple, tuple] = {}
-    for trade in payload or []:
+    for trade in _items(payload):
         try:
             ts = dt.datetime.fromtimestamp(int(trade["timestamp"]), dt.UTC).replace(tzinfo=None)
         except (KeyError, TypeError, ValueError):
             continue
         size, price = _f(trade.get("size")), _f(trade.get("price"))
         row = (
-            _s(trade.get("conditionId")),
+            _s(_pick(trade, "condition_id", "conditionId")),
             ts,
-            _s(trade.get("proxyWallet")),
-            _s(trade.get("asset")),
+            _s(_pick(trade, "proxy_wallet", "proxyWallet")),
+            _s(_pick(trade, "token_id", "asset")),
             _s(trade.get("side")),
             _s(trade.get("outcome")),
-            int(trade.get("outcomeIndex") or 0),
+            int(_pick(trade, "outcome_index", "outcomeIndex") or 0),
             size,
             price,
             round(size * price, 8),
             _s(trade.get("title")),
             _s(trade.get("slug")),
-            _s(trade.get("transactionHash")),
+            _s(_pick(trade, "transaction_hash", "transactionHash")),
         )
         seen[(row[0], row[1], row[2], row[3], row[7])] = row
     return list(seen.values())
@@ -137,16 +152,16 @@ def market_rows(payload: Any, asof: dt.datetime) -> list[tuple]:
 def holder_rows(payload: Any, condition_id: str, asof: dt.datetime) -> list[tuple]:
     """pm_holders rows, keyed by (condition_id, token, proxy_wallet, asof)."""
     seen: dict[tuple, tuple] = {}
-    for block in payload or []:
-        token = _s(block.get("token"))
+    for block in _items(payload):
+        token = _s(_pick(block, "token_id", "token"))
         for holder in block.get("holders") or []:
             row = (
                 asof,
                 condition_id,
                 token,
-                _s(holder.get("proxyWallet")),
+                _s(_pick(holder, "proxy_wallet", "proxyWallet")),
                 _f(holder.get("amount")),
-                int(holder.get("outcomeIndex") or 0),
+                int(_pick(holder, "outcome_index", "outcomeIndex") or 0),
                 _s(holder.get("name")),
                 _s(holder.get("pseudonym")),
             )

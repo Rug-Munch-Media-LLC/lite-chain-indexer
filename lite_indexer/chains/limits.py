@@ -30,7 +30,18 @@ PROVIDER_RATE_LIMITS: dict[str, dict[str, int]] = {
     "merkle.io": {"req_per_sec": 3, "burst": 5},
     "mevblocker.io": {"req_per_sec": 5, "burst": 10},
     "blxrbdn.com": {"req_per_sec": 5, "burst": 10},
-    # Tier 4 — API-key free tiers
+    # Tier 4 — API-key free tiers (2026-12-05, probe-verified before listing).
+    # Conservative on purpose: a 429/403 ban costs the whole lane, while a
+    # lower rate only slows one provider out of many.
+    "g.alchemy.com": {"req_per_sec": 10, "burst": 20},
+    "drpc.org": {"req_per_sec": 5, "burst": 10},
+    "rpc.ankr.com": {"req_per_sec": 5, "burst": 10},
+    "mainnet.helius-rpc.com": {"req_per_sec": 10, "burst": 20},
+    "getblock.io": {"req_per_sec": 5, "burst": 10},
+    "nodereal.io": {"req_per_sec": 10, "burst": 20},
+    "chainstack.com": {"req_per_sec": 10, "burst": 20},
+    "n.dwellir.com": {"req_per_sec": 5, "burst": 10},
+    "edge.goldsky.com": {"req_per_sec": 5, "burst": 10},
 }
 
 # Default rate limit when provider isn't listed
@@ -44,6 +55,16 @@ DEFAULT_RATE_LIMIT = {"req_per_sec": 5, "burst": 10}
 # eth_getLogs handlers — do not remove them as "dead" config.
 
 MAX_BLOCK_RANGE: dict[str, int | None] = {
+    # 2026-12-05 keyed lanes: caps chosen so one eth_getLogs never trips the
+    # provider's own range/result ceiling (each was the documented limit at
+    # signup; the smallest in the chain wins, so stay under it).
+    "g.alchemy.com": 2000,
+    "drpc.org": 1000,
+    "rpc.ankr.com": 500,
+    "getblock.io": 1000,
+    "nodereal.io": 1000,
+    "chainstack.com": 1000,
+    "edge.goldsky.com": 1000,
     # High range (10000+ or unlimited)
     "binance.org": None,
     "cloudflare-eth.com": 5000,
