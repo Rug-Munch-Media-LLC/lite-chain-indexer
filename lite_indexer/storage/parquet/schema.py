@@ -13,8 +13,8 @@ try:
 
     PYARROW_AVAILABLE = True
 except ImportError:  # pragma: no cover — optional dependency
-    pa = None  # type: ignore[assignment]
-    pq = None  # type: ignore[assignment]
+    pa = None
+    pq = None
     PYARROW_AVAILABLE = False
 
 # RAISED 5M -> 20M on 2026-09-30. Measured evm_transfers rows for one day:

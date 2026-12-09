@@ -35,6 +35,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -123,6 +124,10 @@ class ColdStore:
             S3-compatible endpoint (production b2-crypt is encrypted —
             use mount/fetch instead).
         max_files: Cap on files scanned by one unbounded query.
+        which: Executable probe used to decide whether ``rclone_bin`` exists
+            (defaults to :func:`shutil.which`). Injectable so a caller — a
+            test, or a host with rclone behind a shim — can state the answer
+            instead of inheriting it from ``PATH``.
     """
 
     def __init__(
@@ -134,9 +139,11 @@ class ColdStore:
         cache_dir: str | Path | None = None,
         httpfs: bool = False,
         max_files: int = MAX_FILES_PER_QUERY,
+        which: Callable[[str], str | None] | None = None,
     ) -> None:
         self.remote = align_remote(remote).rstrip("/")
         self.rclone_bin = rclone_bin
+        self._which = which if which is not None else shutil.which
         self.mount_dir = Path(mount_dir)
         self.fetch = fetch
         self.httpfs = httpfs
@@ -195,7 +202,7 @@ class ColdStore:
 
     def _rclone_ok(self) -> bool:
         """True when the rclone binary is available."""
-        return bool(self.rclone_bin and shutil.which(self.rclone_bin) is not None)
+        return bool(self.rclone_bin and self._which(self.rclone_bin) is not None)
 
     def _collect_files(
         self,

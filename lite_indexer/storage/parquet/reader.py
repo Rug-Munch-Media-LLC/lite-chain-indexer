@@ -149,7 +149,7 @@ def _verify_parquet(
             return False
 
     try:
-        table = pq.read_table(path)  # type: ignore[no-untyped-call]
+        table = pq.read_table(path)
         if table.num_rows != expected_rows:
             logger.warning("parquet_verify_row_mismatch", path=str(path), expected=expected_rows, actual=table.num_rows)
             return False
