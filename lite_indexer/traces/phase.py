@@ -52,7 +52,7 @@ async def run_trace_phase(
 
     policy = trace_policy(host.chain)
     try:
-        rows = await asyncio.wait_for(
+        rows: list[dict[str, Any]] = await asyncio.wait_for(
             host._collect_internal_transfers(from_block, to_block),
             timeout=policy.phase_timeout_s,
         )

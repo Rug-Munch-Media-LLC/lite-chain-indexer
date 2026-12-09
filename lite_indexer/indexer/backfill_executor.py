@@ -10,11 +10,11 @@ ClickHouse path. It returns True only when the chunk was fully handled.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, cast
 
 from lite_indexer.config import TRANSFER_EVENT_TOPIC
 from lite_indexer.indexer.backfill import BackfillChunk, BackfillExecutor
-from lite_indexer.indexer.guarded_write import write_with_guard
+from lite_indexer.indexer.guarded_write import GuardedStrategy, write_with_guard
 from lite_indexer.logging import get_logger
 
 if TYPE_CHECKING:
@@ -77,7 +77,7 @@ def build_evm_backfill_executor(host: EvmBackfillHost) -> BackfillExecutor:
             return True
         return bool(
             await write_with_guard(
-                host.strategy,
+                cast(GuardedStrategy, host.strategy),
                 host.ch_writer,
                 events,
                 chunk.from_block,
@@ -135,7 +135,7 @@ def build_tron_backfill_executor(host: NonEvmBackfillHost) -> BackfillExecutor:
             return True
         return bool(
             await write_with_guard(
-                host.strategy,
+                cast(GuardedStrategy, host.strategy),
                 host.ch_writer,
                 events,
                 chunk.from_block,

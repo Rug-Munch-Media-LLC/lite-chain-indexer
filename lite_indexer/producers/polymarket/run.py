@@ -15,6 +15,7 @@ import argparse
 import datetime as dt
 import json
 import sys
+from typing import Any
 
 from lite_indexer.logging import get_logger
 from lite_indexer.producers.polymarket import holders, markets, trades
@@ -49,26 +50,26 @@ def _due(dataset: str, last: dt.datetime | None, now: dt.datetime, force: bool) 
     return now - last >= interval
 
 
-def _write_trades(http, writer: ClickHouseWriter, now: dt.datetime, force: bool) -> int:
+def _write_trades(http: Any, writer: ClickHouseWriter, now: dt.datetime, force: bool) -> int:
     since = None if force else latest(writer, "pm_trades", "ingested_at")
     rows = trades.collect(http, since)
     return insert(writer, "pm_trades", TRADE_COLUMNS, rows)
 
 
-def _write_markets(http, writer: ClickHouseWriter, now: dt.datetime) -> int:
+def _write_markets(http: Any, writer: ClickHouseWriter, now: dt.datetime) -> int:
     asof = now.replace(second=0, microsecond=0)
     rows = markets.collect(http, asof)
     return insert(writer, "pm_markets", MARKET_COLUMNS, rows)
 
 
-def _write_holders(http, writer: ClickHouseWriter, now: dt.datetime) -> int:
+def _write_holders(http: Any, writer: ClickHouseWriter, now: dt.datetime) -> int:
     asof = now.replace(minute=0, second=0, microsecond=0)
     targets = markets.top_condition_ids(writer)
     rows = holders.collect(http, targets, asof)
     return insert(writer, "pm_holders", HOLDER_COLUMNS, rows)
 
 
-def run(datasets: tuple[str, ...] = DATASETS, now: dt.datetime | None = None, force: bool = False) -> dict:
+def run(datasets: tuple[str, ...] = DATASETS, now: dt.datetime | None = None, force: bool = False) -> dict[str, Any]:
     """Run the selected datasets once; never let one failure cost the others."""
     now = (now or dt.datetime.now(dt.UTC)).replace(tzinfo=None)
     writer = ClickHouseWriter()
@@ -76,7 +77,7 @@ def run(datasets: tuple[str, ...] = DATASETS, now: dt.datetime | None = None, fo
         "trades": latest(writer, "pm_trades", "ingested_at"),
         "holders": latest(writer, "pm_holders", "asof"),
     }
-    results: dict[str, dict] = {}
+    results: dict[str, dict[str, Any]] = {}
     with client() as http:
         for dataset in datasets:
             if dataset not in DATASETS:

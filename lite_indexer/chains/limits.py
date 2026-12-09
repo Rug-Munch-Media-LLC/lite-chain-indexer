@@ -20,9 +20,10 @@ from __future__ import annotations
 
 import json
 import os
+from typing import Any
 
 
-def _load(name: str) -> dict:
+def _load(name: str) -> dict[str, Any]:
     raw = os.environ.get(name, "").strip()
     if not raw:
         return {}
@@ -43,9 +44,11 @@ def refresh() -> None:
     PROVIDER_RATE_LIMITS.clear()
     for host, caps in _load("LITE_INDEXER_PROVIDER_LIMITS").items():
         if isinstance(caps, dict) and "req_per_sec" in caps:
+            req_per_sec = int(caps["req_per_sec"])
+            burst = caps.get("burst", req_per_sec)
             PROVIDER_RATE_LIMITS[str(host)] = {
-                "req_per_sec": int(caps["req_per_sec"]),
-                "burst": int(caps.get("burst", caps["req_per_sec"])),
+                "req_per_sec": req_per_sec,
+                "burst": int(burst),
             }
     MAX_BLOCK_RANGE.clear()
     for host, cap in _load("LITE_INDEXER_PROVIDER_MAX_RANGE").items():

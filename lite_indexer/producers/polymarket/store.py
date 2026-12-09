@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Sequence
+from typing import Any, cast
 
 from lite_indexer.logging import get_logger
 from lite_indexer.storage.clickhouse import ClickHouseWriter
@@ -17,14 +18,14 @@ logger = get_logger(__name__)
 DB = "wallet_memory"
 
 
-def _client_or_raise(writer: ClickHouseWriter):
+def _client_or_raise(writer: ClickHouseWriter) -> Any:
     client = writer.client()
     if client is None:
         raise RuntimeError("ClickHouse unavailable (no client)")
     return client
 
 
-def insert(writer: ClickHouseWriter, table: str, columns: Sequence[str], rows: list[tuple]) -> int:
+def insert(writer: ClickHouseWriter, table: str, columns: Sequence[str], rows: list[tuple[Any, ...]]) -> int:
     """Bulk insert; a repeat of the ORDER BY key is collapsed by the table engine."""
     if not rows:
         return 0
@@ -41,7 +42,7 @@ def latest(writer: ClickHouseWriter, table: str, column: str) -> dt.datetime | N
     return value if isinstance(value, dt.datetime) else None
 
 
-def scalars(writer: ClickHouseWriter, sql: str) -> list[tuple]:
+def scalars(writer: ClickHouseWriter, sql: str) -> list[tuple[Any, ...]]:
     """Run a small read query (the producer's pre-conditions, e.g. top markets)."""
     client = _client_or_raise(writer)
-    return client.execute(sql)
+    return cast(list[tuple[Any, ...]], client.execute(sql))

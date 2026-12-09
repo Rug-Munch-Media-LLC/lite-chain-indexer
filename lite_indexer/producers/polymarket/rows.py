@@ -58,7 +58,7 @@ def _items(payload: Any) -> list[Any]:
     return payload or []
 
 
-def _pick(row: dict, *names: str) -> Any:
+def _pick(row: dict[str, Any], *names: str) -> Any:
     """First present key among snake_case (v2) and camelCase (v1)."""
     for name in names:
         if name in row and row[name] not in (None, ""):
@@ -97,9 +97,9 @@ def _parse_dt(value: Any) -> dt.datetime | None:
     return parsed
 
 
-def trade_rows(payload: Any) -> list[tuple]:
+def trade_rows(payload: Any) -> list[tuple[Any, ...]]:
     """pm_trades rows, keyed by (condition_id, ts, proxy_wallet, asset, size)."""
-    seen: dict[tuple, tuple] = {}
+    seen: dict[tuple[Any, ...], tuple[Any, ...]] = {}
     for trade in _items(payload):
         try:
             ts = dt.datetime.fromtimestamp(int(trade["timestamp"]), dt.UTC).replace(tzinfo=None)
@@ -125,9 +125,9 @@ def trade_rows(payload: Any) -> list[tuple]:
     return list(seen.values())
 
 
-def market_rows(payload: Any, asof: dt.datetime) -> list[tuple]:
+def market_rows(payload: Any, asof: dt.datetime) -> list[tuple[Any, ...]]:
     """pm_markets rows, keyed by (condition_id, market_id) — later asof wins."""
-    seen: dict[tuple, tuple] = {}
+    seen: dict[tuple[Any, ...], tuple[Any, ...]] = {}
     for market in payload or []:
         condition_id = _s(market.get("conditionId"))
         if not condition_id:
@@ -149,9 +149,9 @@ def market_rows(payload: Any, asof: dt.datetime) -> list[tuple]:
     return list(seen.values())
 
 
-def holder_rows(payload: Any, condition_id: str, asof: dt.datetime) -> list[tuple]:
+def holder_rows(payload: Any, condition_id: str, asof: dt.datetime) -> list[tuple[Any, ...]]:
     """pm_holders rows, keyed by (condition_id, token, proxy_wallet, asof)."""
-    seen: dict[tuple, tuple] = {}
+    seen: dict[tuple[Any, ...], tuple[Any, ...]] = {}
     for block in _items(payload):
         token = _s(_pick(block, "token_id", "token"))
         for holder in block.get("holders") or []:

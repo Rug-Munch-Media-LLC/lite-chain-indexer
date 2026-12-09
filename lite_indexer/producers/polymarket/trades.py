@@ -9,7 +9,7 @@ an overlapping replay costs no duplication.
 from __future__ import annotations
 
 import datetime as dt
-from typing import Any
+from typing import Any, cast
 
 from lite_indexer.logging import get_logger
 from lite_indexer.producers.polymarket.http import DATA_API, fetch_json
@@ -21,21 +21,21 @@ PAGE = 500
 MAX_PAGES = 6
 
 
-def _page(http, cursor: str | None) -> dict:
-    params: dict[str, str] = {"limit": PAGE, "takerOnly": "true"}
+def _page(http: Any, cursor: str | None) -> dict[str, Any]:
+    params: dict[str, Any] = {"limit": PAGE, "takerOnly": "true"}
     if cursor:
         params["cursor"] = cursor
-    return fetch_json(http, f"{DATA_API}/trades", params)
+    return cast(dict[str, Any], fetch_json(http, f"{DATA_API}/trades", params))
 
 
-def _absorb(seen: dict[tuple, tuple], batch: list[tuple]) -> bool:
+def _absorb(seen: dict[tuple[Any, ...], tuple[Any, ...]], batch: list[tuple[Any, ...]]) -> bool:
     """Merge one page; True when the caller should stop paging."""
     for row in batch:
         seen[(row[0], row[1], row[2], row[3], row[7])] = row
     return len(batch) < PAGE
 
 
-def _done(batch: list[tuple], since: dt.datetime | None) -> bool:
+def _done(batch: list[tuple[Any, ...]], since: dt.datetime | None) -> bool:
     """A short page or one crossing ``since`` ends the walk."""
     if len(batch) < PAGE:
         return True
@@ -47,13 +47,13 @@ def _cursor(payload: Any) -> tuple[str | None, bool]:
     return pagination.get("next_cursor") or None, bool(pagination.get("has_more"))
 
 
-def collect(http, since: dt.datetime | None, max_pages: int = MAX_PAGES) -> list[tuple]:
+def collect(http: Any, since: dt.datetime | None, max_pages: int = MAX_PAGES) -> list[tuple[Any, ...]]:
     """Trades to write: every page newer than ``since`` (all pages when None).
 
     v2 is CURSOR-ONLY (offset is 400); the token lives under
     payload.pagination.next_cursor and has_more says whether to continue.
     """
-    seen: dict[tuple, tuple] = {}
+    seen: dict[tuple[Any, ...], tuple[Any, ...]] = {}
     cursor: str | None = None
     for _page_no in range(max_pages):
         payload = _page(http, cursor)

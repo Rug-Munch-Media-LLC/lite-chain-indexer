@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -51,9 +52,9 @@ class SlotRotation:
     def __init__(
         self,
         slots: int,
-        priority_for: callable[[str], int] | None = None,
+        priority_for: Callable[[str], int] | None = None,
         max_wait_s: float = DEFAULT_MAX_WAIT_S,
-        clock: callable[[], float] | None = None,
+        clock: Callable[[], float] | None = None,
         fairness: Any = None,
     ) -> None:
         """Create the rotation.
@@ -182,7 +183,7 @@ class SlotRotation:
 
 def build_rotation(
     slots: int,
-    priority_for: callable[[str], int] | None = None,
+    priority_for: Callable[[str], int] | None = None,
     max_wait_s: float = DEFAULT_MAX_WAIT_S,
     fairness: Any = None,
 ) -> SlotRotation | None:

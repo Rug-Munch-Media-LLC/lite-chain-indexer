@@ -51,7 +51,7 @@ _RISK_CATEGORIES = frozenset({"sanctioned", "darknet_market", "ransomware", "mon
 
 
 def _merge(target: dict[str, Any], address: str) -> dict[str, Any]:
-    return target.setdefault(
+    merged: dict[str, Any] = target.setdefault(
         address,
         {
             "kind": "wallet",
@@ -62,6 +62,7 @@ def _merge(target: dict[str, Any], address: str) -> dict[str, Any]:
             "risk": set(),
         },
     )
+    return merged
 
 
 def resolve_entities(run: Run, addrs: list[str]) -> dict[str, dict[str, Any]]:

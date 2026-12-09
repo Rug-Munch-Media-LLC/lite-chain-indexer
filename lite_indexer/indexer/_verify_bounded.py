@@ -14,9 +14,13 @@ from __future__ import annotations
 
 import asyncio
 import os
+from typing import TYPE_CHECKING, Any
 
 from lite_indexer.logging import get_logger
 from lite_indexer.rpc.verify import verify_chain_endpoints, wait_startup_result
+
+if TYPE_CHECKING:
+    from lite_indexer.rpc.verify import EndpointVerifyResult
 
 logger = get_logger(__name__)
 
@@ -28,7 +32,7 @@ STARTUP_VERIFY_WAIT_S: float = float(os.environ.get("STARTUP_VERIFY_WAIT_S", "60
 IN_LOOP_VERIFY_TIMEOUT_S: float = float(os.environ.get("IN_LOOP_VERIFY_TIMEOUT_S", "60"))
 
 
-async def resolve_verified(indexer):
+async def resolve_verified(indexer: Any) -> EndpointVerifyResult | None:
     """Verified endpoint set for ``indexer.chain``, or ``None`` to proceed.
 
     Args:

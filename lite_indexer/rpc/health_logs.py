@@ -16,6 +16,7 @@ which is the only definition of healthy that matters to the sync loop.
 from __future__ import annotations
 
 import os
+from typing import TypedDict
 
 import httpx
 
@@ -47,6 +48,13 @@ def clear_logs_verdicts() -> None:
     """Drop every recorded verdict (tests / shutdown)."""
     _logs_ok.clear()
     _logs_reason.clear()
+
+
+class _VerdictKw(TypedDict):
+    """Typed ``**`` payload for :func:`_record` (mypy checks keyword expansion)."""
+
+    chain: str
+    span_blocks: int
 
 
 def _record(endpoint: str, ok: bool, reason: str, *, chain: str = "", span_blocks: int = PROBE_SPAN_BLOCKS) -> None:
@@ -94,7 +102,7 @@ async def probe_logs_range(
         ``(ok, reason)``. Reason is ``"ok"`` or the provider's rejection.
     """
     span_blocks = max(1, int(to_block) - int(from_block) + 1)
-    verdict_kw = {"chain": chain, "span_blocks": span_blocks}
+    verdict_kw: _VerdictKw = {"chain": chain, "span_blocks": span_blocks}
     body = {
         "jsonrpc": "2.0",
         "id": 1,
