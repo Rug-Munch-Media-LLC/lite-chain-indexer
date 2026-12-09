@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from lite_indexer.config import DATA_DIR, DISK_CAP_BYTES, MIN_FREE_DISK_BYTES
@@ -103,12 +104,13 @@ def _refresh_verdict(
     data_dir: Path,
     cap_bytes: int,
     exclude_patterns: tuple[str, ...],
+    measure: Callable[[Path, tuple[str, ...]], int | None],
 ) -> bool:
     """Re-measure under the single-flight lock and store the verdict."""
     fresh = _fresh_verdict(key, cap_bytes)
     if fresh is not None:
         return fresh
-    total_bytes = _measure_cap_bytes(data_dir, exclude_patterns)
+    total_bytes = measure(data_dir, exclude_patterns)
     if total_bytes is None:
         # MEASURED 2026-12-04: `du -sb` over a multi-TB /data can exceed even the
         # 300 s timeout. A failed probe caches "under cap" for the TTL;
@@ -130,6 +132,7 @@ def check_disk_cap(
     data_dir: Path = DATA_DIR,
     cap_bytes: int = DISK_CAP_BYTES,
     exclude_patterns: tuple[str, ...] = (),
+    measure: Callable[[Path, tuple[str, ...]], int | None] = _measure_cap_bytes,
 ) -> bool:
     """Check if data directory is under the disk cap.
 
@@ -141,6 +144,9 @@ def check_disk_cap(
             NDJSON replay buffer (``*.jsonl`` / ``*.jsonl.zst``) when
             ``NDJSON_ENABLED`` is off so the cap only counts the durable
             Parquet/state data.
+        measure: Bytes-of-tree probe. Injectable so tests can exercise the
+            cache and single-flight behaviour without monkeypatching a module
+            global (production always passes the default).
 
     Returns True if we can write, False if cap exceeded.
     """
@@ -170,7 +176,7 @@ def check_disk_cap(
         return stale[0] < cap_bytes if stale is not None else True
 
     try:
-        return _refresh_verdict(key, data_dir, cap_bytes, exclude_patterns)
+        return _refresh_verdict(key, data_dir, cap_bytes, exclude_patterns, measure)
     finally:
         _CAP_LOCK.release()
 
