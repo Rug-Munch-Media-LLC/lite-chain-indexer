@@ -35,7 +35,7 @@ mcp = [
 ]
 dev = [
     "ruff>=0.16.0",
-    "mypy>=2.3.0",
+    "mypy==2.3.1",
     "bandit>=1.9.0",
     "semgrep>=1.176.0",
     "pytest>=9.1.0",
