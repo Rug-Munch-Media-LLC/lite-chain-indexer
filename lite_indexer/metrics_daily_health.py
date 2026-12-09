@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import contextlib
 import os
+from collections.abc import Iterable
+from typing import Any
 
 from lite_indexer import metrics
 from lite_indexer.chain_states import DAILY_CADENCE_SECONDS
@@ -51,7 +53,7 @@ GROUP BY chain
 """
 
 
-def _client():
+def _client() -> Any:
     """Open a short-lived native-protocol ClickHouse client."""
     from clickhouse_driver import Client
 
@@ -66,7 +68,7 @@ def _client():
     )
 
 
-def _fetch_rows(sql: str, client=None) -> dict[str, tuple[int, int, int, int]] | None:
+def _fetch_rows(sql: str, client: Any = None) -> dict[str, tuple[int, int, int, int]] | None:
     """Run the freshness query; ``None`` when ClickHouse cannot answer.
 
     ``client`` is a seam for tests; the daemon opens a short-lived client.
@@ -104,7 +106,7 @@ def _publish_chain(chain: str, row: tuple[int, int, int, int], parked_set: set[s
         logger.warning("chain_ingest_stale", chain=chain, age_s=age, rows_24h=rows_24h)
 
 
-def export_daily_health(chains, parked=(), client=None) -> None:
+def export_daily_health(chains: Iterable[str], parked: Iterable[str] = (), client: Any = None) -> None:
     """Publish the daily-health family for ``chains`` (parked included).
 
     Args:

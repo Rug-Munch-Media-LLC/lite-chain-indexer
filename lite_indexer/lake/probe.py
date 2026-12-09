@@ -8,9 +8,11 @@ the resume contract — a re-run skips a date that already landed.
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Callable
+from typing import Any
 
 
-def remote_bytes(uri: str, *, runner=subprocess.run) -> int:
+def remote_bytes(uri: str, *, runner: Callable[..., Any] = subprocess.run) -> int:
     """Size in bytes of a remote object, or 0 when absent or unreadable."""
     proc = runner(["rclone", "lsl", uri], capture_output=True, text=True, check=False)
     if proc.returncode != 0 or not proc.stdout.strip():

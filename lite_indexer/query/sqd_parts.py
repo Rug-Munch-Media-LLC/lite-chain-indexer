@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 #: Part files are newline-delimited JSON while a sitting is in progress and
 #: parquet once a sitting completes. Both must be readable, or a resumed day
@@ -26,7 +26,9 @@ def _read_part(path: Path) -> list[dict[str, Any]]:
     if path.suffix == ".parquet":
         import pyarrow.parquet as pq
 
-        return pq.read_table(path).to_pylist()
+        # pyarrow ships no complete stubs: read_table is untyped, to_pylist is Any.
+        table = pq.read_table(path)
+        return cast(list[dict[str, Any]], table.to_pylist())
     rows: list[dict[str, Any]] = []
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
@@ -83,6 +85,6 @@ def read_state_json(path: Path) -> dict[str, Any] | None:
     if not path.is_file():
         return None
     try:
-        return json.loads(path.read_text())
+        return cast(dict[str, Any], json.loads(path.read_text()))
     except (OSError, ValueError):
         return None

@@ -134,7 +134,7 @@ def build_graph(
             continue
         asset = str(row.get("asset") or "native")
         amount = _amount(row, chain, meta)
-        edge = {
+        edge: dict[str, Any] = {
             "from": src,
             "to": dst,
             "asset": asset,
@@ -150,7 +150,7 @@ def build_graph(
         }
         _merge_edge(merged, edge)
 
-    edges = list(merged.values())
+    edges: list[dict[str, Any]] = list(merged.values())
     addresses = {root}
     for edge in edges:
         addresses.add(edge["from"])

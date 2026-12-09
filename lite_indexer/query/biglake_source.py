@@ -286,7 +286,7 @@ def _cmd_transfers(args: argparse.Namespace) -> int:
     return 0
 
 
-def _stage_partition(src, table: str, day: str) -> tuple[str, str]:
+def _stage_partition(src: Any, table: str, day: str) -> tuple[str, str]:
     """(sql, local_path) for one date partition — module level, so the gate can
     measure it and the lake use case gets a plain callable port."""
     outdir = f"/tmp/biglake/eth/{table}/date={day}"
@@ -311,7 +311,7 @@ def _publish_partition(to_b2: bool, local: str, uri: str, keep_local: bool) -> i
     return publish_partition(local, uri, keep_local=keep_local, ports=PublishPorts(remote_bytes=remote_bytes))
 
 
-def _lake_ports(src, table: str, min_free_gb: float, *, to_b2: bool):
+def _lake_ports(src: Any, table: str, min_free_gb: float, *, to_b2: bool) -> Any:
     """Bind the lake use case to the AWS eth adapter (DuckDB over public S3).
 
     The adapter owns the source shape; the lake owns skip/space/export/publish and

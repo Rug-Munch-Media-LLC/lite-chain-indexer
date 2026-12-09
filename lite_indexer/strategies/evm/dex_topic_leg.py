@@ -64,9 +64,10 @@ def _read_response_text(response: httpx.Response) -> str:
 
 def leg_endpoint_order(endpoints: tuple[str, ...] | list[str], label: str) -> list[str]:
     """Endpoints in the order this leg should try them (per-leg start offset)."""
-    best_idx = endpoints.index(get_best_endpoint(endpoints))
-    start_idx = (best_idx + leg_start_index(label, len(endpoints))) % len(endpoints)
-    return endpoints[start_idx:] + endpoints[:start_idx]
+    ordered = list(endpoints)
+    best_idx = ordered.index(get_best_endpoint(ordered))
+    start_idx = (best_idx + leg_start_index(label, len(ordered))) % len(ordered)
+    return ordered[start_idx:] + ordered[:start_idx]
 
 
 async def _read_body(response: httpx.Response) -> str:
@@ -148,7 +149,7 @@ async def fetch_range(
         # ``len(parsed) == len(logs)`` was unreachable because the decoder
         # filters non-Swap logs, so every chunk queried ALL endpoints
         # (5x RPC cost, 5x latency on busy chains).
-        if best_result is None or len(page) > len(best_result):
+        if page is not None and (best_result is None or len(page) > len(best_result)):
             best_result = page
         break
     return best_result

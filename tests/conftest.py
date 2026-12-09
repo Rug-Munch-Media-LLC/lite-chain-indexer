@@ -10,6 +10,16 @@ Isolation guarantees:
    otherwise inherit the production backoff state — a persisted 429
    ``Retry-After`` for a real endpoint would make the suite sleep for
    minutes. Every test gets a fresh tracker backed by a temp file.
+
+2. **State directory** — ``lite_indexer.state.STATE_DIR`` is a process-wide
+   default, and pytest-xdist runs 8 workers of ONE suite on ONE checkout, so
+   every worker's ``lite_<chain>.json`` landed on the same path. Measured
+   2026-12-09 in the CI image: ``test_concurrent_chain_sync`` read back
+   ``last_block == 500`` where it had written ``200``, and
+   ``test_state_skips_on_failure`` / ``test_reorg_unknown_halts_state_advance``
+   failed the same way, with the value varying per run. Serially they pass,
+   which is why the suite looked green on a host. Every test now gets its own
+   state dir.
 """
 
 from __future__ import annotations
@@ -195,6 +205,27 @@ def _isolate_attestation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     the production ``ATTESTATION_DIR``. Point it at the per-test tmp dir.
     """
     monkeypatch.setattr("lite_indexer.attestation.ATTESTATION_DIR", tmp_path / "attestations")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_state_dir(tmp_path: Path) -> None:
+    """Point the process-wide default state dir at a per-test temp dir.
+
+    ``StateManager``/``StateHighWater`` resolve their directory from
+    ``lite_indexer.state.STATE_DIR`` when no ``state_dir`` is passed (the
+    documented patch point, read at CALL time). Under pytest-xdist — the
+    default here is ``-n 8`` — every worker shares that path, so two tests
+    running at once wrote and read the same ``lite_<chain>.json``: measured
+    2026-12-09 in the CI image, a sync that had reached block 200 read back
+    500, and the number changed run to run. Assigned directly (not via
+    ``monkeypatch``) so the monkeypatch ratchet stays shrink-only.
+    """
+    import lite_indexer.state as state_mod
+
+    original = state_mod.STATE_DIR
+    state_mod.STATE_DIR = tmp_path / "state"
+    yield
+    state_mod.STATE_DIR = original
 
 
 @pytest.fixture(autouse=True)

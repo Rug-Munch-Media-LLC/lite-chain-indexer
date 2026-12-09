@@ -8,6 +8,7 @@ no duplicate market can accumulate, and a replayed run is a no-op.
 from __future__ import annotations
 
 import datetime as dt
+from typing import Any
 
 from lite_indexer.logging import get_logger
 from lite_indexer.producers.polymarket.http import GAMMA_API, fetch_json
@@ -20,9 +21,9 @@ PAGE = 100
 MAX_PAGES = 3
 
 
-def collect(http, asof: dt.datetime, max_pages: int = MAX_PAGES) -> list[tuple]:
+def collect(http: Any, asof: dt.datetime, max_pages: int = MAX_PAGES) -> list[tuple[Any, ...]]:
     """Market images for this cycle, newest volume ranking first."""
-    seen: dict[tuple, tuple] = {}
+    seen: dict[tuple[Any, ...], tuple[Any, ...]] = {}
     for page in range(max_pages):
         payload = fetch_json(
             http,
@@ -46,7 +47,7 @@ def collect(http, asof: dt.datetime, max_pages: int = MAX_PAGES) -> list[tuple]:
     return rows
 
 
-def top_condition_ids(writer, limit: int = 20) -> list[str]:
+def top_condition_ids(writer: Any, limit: int = 20) -> list[str]:
     """Live markets we already know about, richest first — holders fan-out target."""
     rows = scalars(
         writer,

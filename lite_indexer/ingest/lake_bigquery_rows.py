@@ -6,7 +6,7 @@ Split out of :mod:`lake_bigquery_eth` on 2026-10-25 (200-line cap).
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 _CHAIN = "ethereum"
 
@@ -49,7 +49,7 @@ def _parse_trace_address(path_raw: object) -> list[int]:
 
 def _parse_trace_value(value: object) -> int:
     """Trace value in wei. A NULL value is a genuine zero-value call."""
-    return int(value) if value is not None else 0
+    return int(cast("int | str", value)) if value is not None else 0
 
 
 def map_trace(raw: dict[str, Any]) -> dict[str, Any]:

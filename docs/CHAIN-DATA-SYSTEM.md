@@ -58,10 +58,10 @@ plus the deployed lite-indexer env file (key NAMES only, never values):
 | B2 `rmi-chain-data` | object store | — | **the product: the 90-day rolling window** | permanent |
 
 **RPC is a different resource class and a much larger estate** — `lite_indexer/rpc/`
-carries the tap providers (ALCHEMY, ANKR, BLOCKPI ×14 chains, BLOCKVISION, CHAINLOV,
-CHAINSTACK, DRPC, DWELLIR ×6 Hyperliquid, GETBLOCK, HELIUS, INFURA, LIQUIFY, MORALIS,
-NODEREAL, NOWNODES, ONERPC, ONFINALITY, QUICKNODE, ROUTEMESH, SPECTRUM,
-TENDERLY, THIRDWEB, TRONGRID, UNIBLOCK, W3NODE, WEBSHARE, RPC_PROXY). RPC keeps us
+carries a curated multi-provider tap: roughly thirty paid and keyless upstreams
+fronted by a proxy fallback, each pinned per chain by its measured `getLogs`
+span. The provider roster and its keys live in the private runtime overlay
+(`LITE_INDEXER_ENDPOINT_OVERLAY`), never in this tree. RPC keeps us
 current; the lakes above fill the past. A backfill that uses RPC is a backfill we paid for.
 
 ---

@@ -29,6 +29,7 @@ import json
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import Any
 
 from lite_indexer.storage.archive_export import DB, ch, object_exists, upload
 from lite_indexer.storage.archive_specs import TableSpec
@@ -103,7 +104,7 @@ def duckdb_rows(part: Path) -> int:
     return int(out.stdout.strip())
 
 
-def _manifest(spec: TableSpec, chain: str, day: str, part: dict) -> dict:
+def _manifest(spec: TableSpec, chain: str, day: str, part: dict[str, Any]) -> dict[str, Any]:
     """Build the unit manifest. `part` carries rows/bytes/md5/late_rows."""
     return {
         "v": 1,
@@ -123,9 +124,17 @@ def _manifest(spec: TableSpec, chain: str, day: str, part: dict) -> dict:
     }
 
 
-def verify_upload(spec: TableSpec, out_dir: Path, expected: dict[tuple[str, str], int]) -> dict:
+def verify_upload(spec: TableSpec, out_dir: Path, expected: dict[tuple[str, str], int]) -> dict[str, Any]:
     """Verify every staged part against ClickHouse, upload the sealed ones."""
-    summary = {"table": spec.table, "units": 0, "rows": 0, "bytes": 0, "late": 0, "failed": [], "ok": []}
+    summary: dict[str, Any] = {
+        "table": spec.table,
+        "units": 0,
+        "rows": 0,
+        "bytes": 0,
+        "late": 0,
+        "failed": [],
+        "ok": [],
+    }
     for part in sorted(out_dir.glob("*/part-000.parquet")):
         chain, stamp = part.parent.name.rsplit("_", 1)
         day = f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:]}"
@@ -159,7 +168,9 @@ def verify_upload(spec: TableSpec, out_dir: Path, expected: dict[tuple[str, str]
     return summary
 
 
-def export_stream(spec: TableSpec, expected: dict[tuple[str, str], int], cutoff_day: str, reuse: bool = True) -> dict:
+def export_stream(
+    spec: TableSpec, expected: dict[tuple[str, str], int], cutoff_day: str, reuse: bool = True
+) -> dict[str, Any]:
     """Dump once, split by day, verify against ClickHouse, upload. Returns the summary."""
     dump = ensure_dump(spec, cutoff_day, reuse)
     days = sorted({day for _, day in expected})

@@ -25,7 +25,7 @@ class PublishError(RuntimeError):
 class PublishPorts:
     """Injectable edges so the use case is testable without rclone or a disk."""
 
-    runner: Callable[..., subprocess.CompletedProcess] = subprocess.run
+    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run
     remote_bytes: Callable[[str], int] = lambda _uri: 0
     remover: Callable[[str], None] = os.remove
 

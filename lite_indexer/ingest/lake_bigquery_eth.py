@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 
 from lite_indexer.ingest.lake_bigquery_rows import (  # noqa: F401 — re-exported
     _CHAIN,
@@ -135,7 +135,7 @@ def backfill_eth_from_bigquery(
     out = EthFillResult(scan_gib=est)
     for day in req.dates:
         for table in req.tables:
-            _fill_partition(ch, table, day, _FillCtx(req, project, creds), out)
+            _fill_partition(ch, table, day, _FillCtx(req, project, cast(str, creds)), out)
     return out
 
 

@@ -11,7 +11,9 @@ import asyncio
 import os
 import shutil
 import subprocess
+import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from lite_indexer.config import DATA_DIR, DISK_CAP_BYTES, MIN_FREE_DISK_BYTES
@@ -48,12 +50,89 @@ def check_disk_space(min_free_bytes: int = MIN_FREE_DISK_BYTES) -> bool:
 #: check_disk_cap.
 _CAP_CACHE: dict[str, tuple[int, float]] = {}
 _CAP_TTL_S = float(os.environ.get("DISK_CAP_TTL_S", "60"))
+#: Only one caller may walk the tree at a time. The TTL alone does not bound the
+#: number of concurrent walks: `du -sb` over a multi-TB tree can run for minutes
+#: while the TTL is 60 s, so every chain slot starts its own walk the moment the
+#: cached value goes stale. See the single-flight note in check_disk_cap.
+_CAP_LOCK = threading.Lock()
+
+
+def _measure_cap_bytes(data_dir: Path, exclude_patterns: tuple[str, ...]) -> int | None:
+    """Walk ``data_dir`` with ``du -sb``; return total bytes, or None if unmeasurable."""
+    cmd = ["/usr/bin/du", "-sb", str(data_dir)]
+    for pattern in exclude_patterns:
+        cmd += ["--exclude", pattern]
+    try:
+        result = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+    except (subprocess.SubprocessError, FileNotFoundError) as exc:
+        logger.warning("disk_quota_probe_failed", error=str(exc)[:80])
+        return None
+    if result.returncode != 0:
+        return None
+    try:
+        return int(result.stdout.split()[0])
+    except (IndexError, ValueError):
+        logger.warning("disk_quota_probe_unparsable", output=result.stdout[:80])
+        return None
+
+
+def _fresh_verdict(key: str, cap_bytes: int) -> bool | None:
+    """Return the cached verdict while it is fresh, or None when it must be re-measured."""
+    cached = _CAP_CACHE.get(key)
+    if cached is None or (time.monotonic() - cached[1]) >= _CAP_TTL_S:
+        return None
+    return cached[0] < cap_bytes
+
+
+def _statvfs_has_room(data_dir: Path) -> bool:
+    """Cheap fallback when the tree cannot be walked: at least 1GB free."""
+    try:
+        stat = os.statvfs(str(data_dir))
+    except (OSError, AttributeError):
+        return True  # Fail open
+    return stat.f_frsize * stat.f_bavail > 1024**3
+
+
+def _refresh_verdict(
+    key: str,
+    data_dir: Path,
+    cap_bytes: int,
+    exclude_patterns: tuple[str, ...],
+    measure: Callable[[Path, tuple[str, ...]], int | None],
+) -> bool:
+    """Re-measure under the single-flight lock and store the verdict."""
+    fresh = _fresh_verdict(key, cap_bytes)
+    if fresh is not None:
+        return fresh
+    total_bytes = measure(data_dir, exclude_patterns)
+    if total_bytes is None:
+        # MEASURED 2026-12-04: `du -sb` over a multi-TB /data can exceed even the
+        # 300 s timeout. A failed probe caches "under cap" for the TTL;
+        # check_disk_space (a statvfs) still runs on every call.
+        _CAP_CACHE[key] = (0, time.monotonic())
+        return _statvfs_has_room(data_dir)
+    _CAP_CACHE[key] = (total_bytes, time.monotonic())
+    if total_bytes < cap_bytes:
+        return True
+    logger.error(
+        "disk_cap_exceeded",
+        usage_gb=round(total_bytes / 1024**3, 2),
+        cap_gb=round(cap_bytes / 1024**3, 2),
+    )
+    return False
 
 
 def check_disk_cap(
     data_dir: Path = DATA_DIR,
     cap_bytes: int = DISK_CAP_BYTES,
     exclude_patterns: tuple[str, ...] = (),
+    measure: Callable[[Path, tuple[str, ...]], int | None] = _measure_cap_bytes,
 ) -> bool:
     """Check if data directory is under the disk cap.
 
@@ -65,6 +144,9 @@ def check_disk_cap(
             NDJSON replay buffer (``*.jsonl`` / ``*.jsonl.zst``) when
             ``NDJSON_ENABLED`` is off so the cap only counts the durable
             Parquet/state data.
+        measure: Bytes-of-tree probe. Injectable so tests can exercise the
+            cache and single-flight behaviour without monkeypatching a module
+            global (production always passes the default).
 
     Returns True if we can write, False if cap exceeded.
     """
@@ -77,57 +159,26 @@ def check_disk_cap(
     # on a box whose only other load was normal indexing. A disk CAP does not need
     # to be exact every second: a 60 s stale measurement can only let a write
     # through slightly under the cap, which the free-space check catches anyway.
-    cached = _CAP_CACHE.get(str(data_dir))
-    now = time.monotonic()
-    if cached is not None and (now - cached[1]) < _CAP_TTL_S:
-        total_bytes = cached[0]
-        if total_bytes >= cap_bytes:
-            logger.error(
-                "disk_cap_exceeded",
-                usage_gb=round(total_bytes / 1024**3, 2),
-                cap_gb=round(cap_bytes / 1024**3, 2),
-            )
-            return False
-        return True
+    key = str(data_dir)
+    cached_verdict = _fresh_verdict(key, cap_bytes)
+    if cached_verdict is not None:
+        return cached_verdict
+
+    # SINGLE-FLIGHT. The TTL bounds how OFTEN a walk starts, not how many run at
+    # once: a walk over a multi-TB tree outlives a 60 s TTL, so every other chain
+    # slot saw a stale cache and started its own walk. MEASURED 2026-12-09 on the
+    # 21-chain daemon: 2-5 overlapping `du` processes at all times, ~400% CPU and
+    # sustained io PSI. Only the lock holder measures; everyone else uses the last
+    # verdict. The acquire is deliberately NON-BLOCKING - a write path must never
+    # queue behind a multi-minute filesystem walk.
+    if not _CAP_LOCK.acquire(blocking=False):
+        stale = _CAP_CACHE.get(key)
+        return stale[0] < cap_bytes if stale is not None else True
 
     try:
-        cmd = ["/usr/bin/du", "-sb", str(data_dir)]
-        for pattern in exclude_patterns:
-            cmd += ["--exclude", pattern]
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-        if result.returncode == 0:
-            total_bytes = int(result.stdout.split()[0])
-            _CAP_CACHE[str(data_dir)] = (total_bytes, time.monotonic())
-            if total_bytes >= cap_bytes:
-                logger.error(
-                    "disk_cap_exceeded",
-                    usage_gb=round(total_bytes / 1024**3, 2),
-                    cap_gb=round(cap_bytes / 1024**3, 2),
-                )
-                return False
-            return True
-    except (subprocess.SubprocessError, FileNotFoundError) as exc:
-        # MEASURED 2026-12-04: `du -sb` over a multi-TB /data exceeds the old 10 s
-        # timeout, and the cache was written only on SUCCESS — so every chain
-        # re-spawned du every cycle (3 concurrent at 100% CPU, continuously).
-        # A failed probe caches "under cap" for the TTL; check_disk_space (a
-        # statvfs) still runs on every call.
-        _CAP_CACHE[str(data_dir)] = (0, time.monotonic())
-        logger.warning("disk_quota_probe_failed", error=str(exc)[:80])
-
-    # Fallback
-    try:
-        stat = os.statvfs(str(data_dir))
-        free_bytes = stat.f_frsize * stat.f_bavail
-        return free_bytes > 1024**3  # At least 1GB free
-    except (OSError, AttributeError):
-        return True  # Fail open
+        return _refresh_verdict(key, data_dir, cap_bytes, exclude_patterns, measure)
+    finally:
+        _CAP_LOCK.release()
 
 
 def check_write_ok(label: str = "", data_dir: Path = DATA_DIR, cap_bytes: int = DISK_CAP_BYTES) -> bool:

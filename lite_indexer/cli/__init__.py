@@ -35,7 +35,8 @@ from lite_indexer.cli._export import run_export_parquet
 from lite_indexer.cli._export_parsers import add_export_parsers
 from lite_indexer.cli._integrity import run_integrity_check_cli, run_reconcile_cli, run_recover_cli
 from lite_indexer.cli._integrity_parsers import add_integrity_parsers
-from lite_indexer.cli._lake import add_lake_parsers, run_lake_command
+from lite_indexer.cli._lake import add_lake_parsers
+from lite_indexer.cli._lake_runners import run_lake_command
 from lite_indexer.cli._query import run_query_cli
 from lite_indexer.cli._query_parsers import add_query_parsers
 from lite_indexer.config import (

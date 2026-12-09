@@ -254,6 +254,12 @@ class TestColdStore:
             fetch=True,
             cache_dir=tmp_path / "cache",
             rclone_bin="rclone",
+            # The existence probe is a seam, not an environment fact: this test
+            # mocks `subprocess.run`, so requiring a real rclone on PATH made it
+            # pass on a developer box (rclone v1.75.1) and fail in the CI image
+            # with `tha_rclone_missing` -> 0 rows. Stating the answer keeps the
+            # unit test hermetic.
+            which=lambda _bin: "/usr/bin/rclone",
         )
 
         def fake_rclone(cmd, **kwargs):

@@ -98,15 +98,14 @@ class LanceVectorStore:
         """Return the set of collection names in the database.
 
         ``list_tables()`` returns a paginated wrapper (``.tables``) in some
-        LanceDB versions; normalize to a plain set of names.
+        LanceDB versions and a plain sequence in others. Duck-type on ``.tables``
+        rather than isinstance(): the stubs declare the wrapper type, so an
+        isinstance check against list/tuple/set is statically impossible and
+        mypy marks the branch unreachable.
         """
         listing = self.db.list_tables()
-        if isinstance(listing, (list, tuple, set)):
-            return {str(name) for name in listing}
-        tables = getattr(listing, "tables", None)
-        if tables is None:
-            return set()
-        return {str(name) for name in tables}
+        names = getattr(listing, "tables", listing)
+        return {str(name) for name in names}
 
     def list_collections(self) -> list[str]:
         """Return the names of all collections in the database."""

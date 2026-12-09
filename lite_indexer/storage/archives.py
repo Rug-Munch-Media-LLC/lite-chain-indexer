@@ -232,7 +232,7 @@ async def fetch_solana_bigquery(
         return []
 
     try:
-        from google.cloud import bigquery  # type: ignore[attr-defined]  # lazy import — optional dep
+        from google.cloud import bigquery  # lazy import — optional dep
     except ImportError:  # pragma: no cover — optional dependency
         metrics_incr("archives_bigquery_missing_lib")
         logger.warning("archives_bigquery_missing_lib", hint="pip install google-cloud-bigquery")
@@ -242,7 +242,7 @@ async def fetch_solana_bigquery(
         if credentials_path:
             from google.oauth2 import service_account  # lazy import
 
-            credentials = service_account.Credentials.from_service_account_file(  # type: ignore[no-untyped-call]
+            credentials = service_account.Credentials.from_service_account_file(
                 credentials_path,
                 scopes=["https://www.googleapis.com/auth/bigquery"],
             )

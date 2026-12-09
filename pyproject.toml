@@ -35,12 +35,22 @@ mcp = [
 ]
 dev = [
     "ruff>=0.16.0",
-    "mypy>=2.3.0",
+    "mypy==2.3.1",
     "bandit>=1.9.0",
     "semgrep>=1.176.0",
     "pytest>=9.1.0",
     "pytest-asyncio>=1.4.0",
     "pytest-cov>=7.1.0",
+    # The pyproject `addopts` are "-n 8 --timeout=120 --timeout-method=thread".
+    # `-n` is pytest-xdist and the timeout flags are pytest-timeout, so a tree
+    # installed from `.[dev,all]` could not even START pytest without them:
+    #   ERROR: usage: pytest [options] [file_or_dir] ...
+    #   pytest: error: unrecognized arguments: -n --timeout=120 --timeout-method=thread
+    # This was red in CI / lint-and-test while passing on any host where the two
+    # plugins had been installed ad-hoc. Declared here so the gate's own
+    # parallelism and hang backstop are reproducible from the extras alone.
+    "pytest-xdist>=3.8.0",
+    "pytest-timeout>=2.4.0",
     "pre-commit>=4.6.0",
     # gitleaks is a Go binary, NOT a pip package: pip install -e ".[dev]"
     # died on ResolutionImpossible for it, which is why both matrix legs of

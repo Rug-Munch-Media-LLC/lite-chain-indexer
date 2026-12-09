@@ -189,7 +189,9 @@ def _load_keccak() -> _KeccakFunc:
     try:  # eth-hash
         from eth_hash.auto import keccak as _eth_hash_keccak
 
-        return _eth_hash_keccak
+        # eth_hash ships no stubs, so the imported callable is Any; the probe's
+        # return type is the contract, so name it here instead of leaking Any.
+        return cast(_KeccakFunc, _eth_hash_keccak)
     except ImportError as exc:
         logger.debug("bloom_keccak_eth_hash_unavailable", error=str(exc)[:60])
     return _keccak256_pure

@@ -23,6 +23,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from lite_indexer.storage.archive_specs import ARCHIVE_TABLES, CURSOR, SNAPSHOT, TableSpec
 
@@ -131,7 +132,7 @@ def object_exists(key: str) -> bool:
     return proc.returncode == 0 and bool(json.loads(proc.stdout or "[]"))
 
 
-def export_unit(spec: TableSpec, unit: Unit) -> dict:
+def export_unit(spec: TableSpec, unit: Unit) -> dict[str, Any]:
     key_dir = f"{unit.chain}/{spec.table}/{unit.day}"
     if object_exists(f"{key_dir}/part-000.parquet") or object_exists(f"{key_dir}/manifest.json"):
         return {"skipped_existing": True, "chain": unit.chain, "table": spec.table, "date": unit.day}

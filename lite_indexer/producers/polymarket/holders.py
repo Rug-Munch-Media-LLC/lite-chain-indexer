@@ -8,6 +8,7 @@ holder data answer ``null``; that is a normal empty result, not an error.
 from __future__ import annotations
 
 import datetime as dt
+from typing import Any
 
 from lite_indexer.logging import get_logger
 from lite_indexer.producers.polymarket.http import DATA_API, ProviderError, fetch_json
@@ -19,9 +20,9 @@ PER_MARKET = 10
 MAX_MARKETS = 20
 
 
-def collect(http, condition_ids: list[str], asof: dt.datetime, limit: int = PER_MARKET) -> list[tuple]:
+def collect(http: Any, condition_ids: list[str], asof: dt.datetime, limit: int = PER_MARKET) -> list[tuple[Any, ...]]:
     """Holder snapshot rows; a failing market is skipped, the rest of the batch survives."""
-    rows: list[tuple] = []
+    rows: list[tuple[Any, ...]] = []
     for condition_id in condition_ids[:MAX_MARKETS]:
         try:
             payload = fetch_json(http, f"{DATA_API}/holders", {"condition": condition_id, "limit": limit})
