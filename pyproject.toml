@@ -36,6 +36,16 @@ mcp = [
 dev = [
     "ruff>=0.16.0",
     "mypy==2.3.1",
+    # 2026-12-10: the shrink-only mypy budget's VERDICT depends on the installed
+    # pyarrow wheel. Wheels that ship `py.typed` are type-checked inline and raise
+    # the count (24.0.0 -> 39 measured in a CI-parity env, 42 on the host); wheels
+    # without it are Any (26.0.1 -> 31, the recorded baseline). CI installs
+    # `.[dev,all]` with pyarrow unpinned, so
+    # the gate moved with whatever PyPI served that morning — a count-based
+    # ratchet whose verdict depends on a wheel is not reproducible. Pinned like
+    # mypy above, to the version CI's install resolves today (verified: 26.0.1
+    # ships no py.typed, so the 31 baseline holds).
+    "pyarrow==26.0.1",
     "bandit>=1.9.0",
     "semgrep>=1.176.0",
     "pytest>=9.1.0",
