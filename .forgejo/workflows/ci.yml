@@ -174,7 +174,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Structure gate (canonical R0 public surface, ccn, params)
-        run: python3 "$CANON_DIR/scripts/quality_gate.py" --repo .
+        run: python3 "${CANON_DIR:?}/scripts/quality_gate.py" --repo .
 
   # ── Coverage gates (blocking) ─────────────────────────────────
   # Single Python version (no matrix) — coverage is version-independent.
