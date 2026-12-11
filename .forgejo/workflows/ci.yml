@@ -173,8 +173,16 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Structure gate (shrink-only ratchet)
-        run: python3 scripts/check-structure.py
+      - name: Structure gate (canonical R0 public surface, ccn, params)
+        # 2026-12-11: replaces the vendored structure fork. Canon owns the rule
+        # (max_module_public_funcs = 1), the number and the verdict. The path is a
+        # runner-provided variable, so a PUBLIC workflow carries no internal host path.
+        run: |
+          test -s "${CANON_DIR:?}/quality-thresholds.json" || {
+            echo "FATAL: CANON_DIR is not mounted — a skip here would be a false pass" >&2
+            exit 1
+          }
+          python3 "$CANON_DIR/scripts/quality_gate.py" --repo .
 
   # ── Coverage gates (blocking) ─────────────────────────────────
   # Single Python version (no matrix) — coverage is version-independent.
