@@ -56,7 +56,7 @@ def dump_sql(spec: TableSpec, dump: Path, cutoff_day: str) -> str:
     return (
         f"INSERT INTO FUNCTION file('{ctr(dump)}', Parquet) SELECT {cols} FROM {DB}.{spec.table} "
         f"WHERE toDate({spec.cursor}) < toDate('{cutoff_day}') "
-        f"SETTINGS max_memory_usage=8000000000, max_threads=2, max_block_size=65536, "
+        f"SETTINGS max_memory_usage=8000000000, max_threads=2, engine_file_truncate_on_insert=1, max_block_size=65536, "
         f"max_insert_block_size=65536, output_format_parquet_row_group_size=65536, "
         f"output_format_parquet_compression_method='zstd'"
     )
