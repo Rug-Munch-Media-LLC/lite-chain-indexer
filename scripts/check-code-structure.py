@@ -35,7 +35,7 @@ from structure_report import (
 )
 
 REPO = Path(__file__).resolve().parent.parent
-BASELINE = Path(__file__).resolve().parent / "structure-baseline.json"
+BASELINE = REPO / "scripts" / "code-structure-baseline.json"
 
 
 def _canon_thresholds() -> tuple[int, int]:
