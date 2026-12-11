@@ -23,9 +23,12 @@ part aborts that unit instead of shipping a partial object.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import json
+import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -37,7 +40,11 @@ from lite_indexer.storage.archive_specs import TableSpec
 STAGE_ROOT = Path("/data/clickhouse/user_files/archive-stream")
 CTR_ROOT = "/var/lib/clickhouse/user_files"
 CH_LOCAL = ["docker", "exec", "rmi-clickhouse", "clickhouse-local"]
-CHUNK_DAYS = 7
+CHUNK_DAYS = int(os.environ.get("ARCHIVE_CHUNK_DAYS", "7"))
+# clickhouse-local runs inside rmi-clickhouse's cgroup. The 7 GiB default died
+# with Code 241 on a 7-day chunk (2026-12-11); 12 GiB needs the container cap
+# raised to 16 GiB. One chunk is in flight at a time, so this is the peak.
+SPLIT_MEMORY = int(os.environ.get("ARCHIVE_SPLIT_MEMORY", "12000000000"))
 
 
 def own(path: Path) -> None:
@@ -56,7 +63,7 @@ def dump_sql(spec: TableSpec, dump: Path, cutoff_day: str) -> str:
     return (
         f"INSERT INTO FUNCTION file('{ctr(dump)}', Parquet) SELECT {cols} FROM {DB}.{spec.table} "
         f"WHERE toDate({spec.cursor}) < toDate('{cutoff_day}') "
-        f"SETTINGS max_memory_usage=8000000000, max_threads=2, max_block_size=65536, "
+        f"SETTINGS max_memory_usage=8000000000, max_threads=2, engine_file_truncate_on_insert=1, max_block_size=65536, "
         f"max_insert_block_size=65536, output_format_parquet_row_group_size=65536, "
         f"output_format_parquet_compression_method='zstd'"
     )
@@ -82,19 +89,21 @@ def split_chunk(dump: Path, out_dir: Path, first_day: str, last_day_exclusive: s
     sql = (
         f"INSERT INTO FUNCTION file('{ctr(out_dir)}/{{_partition_id}}/part-000.parquet', Parquet) "
         f"PARTITION BY {part} SELECT * FROM file('{ctr(dump)}', Parquet) "
-        f"WHERE toDate({spec.cursor}) >= toDate('{first_day}') AND toDate({spec.cursor}) < toDate('{last_day_exclusive}')"
+        f"WHERE toDate({spec.cursor}) >= toDate('{first_day}') AND toDate({spec.cursor}) < toDate('{last_day_exclusive}') "
+        f"SETTINGS engine_file_truncate_on_insert=1"
     )
-    subprocess.run([*CH_LOCAL, "--max_threads", "4", "--max_memory_usage", "7000000000", "--query", sql], check=True)
+    subprocess.run(
+        [*CH_LOCAL, "--max_threads", "4", "--max_memory_usage", str(SPLIT_MEMORY), "--query", sql],
+        check=True,
+    )
 
 
-def split_dump(dump: Path, out_dir: Path, days: list[str], spec: TableSpec) -> None:
-    """Split the dump into per-(chain, day) parts, CHUNK_DAYS at a time."""
-    out_dir.mkdir(parents=True, exist_ok=True)
-    own(out_dir)
-    for start in range(0, len(days), CHUNK_DAYS):
-        chunk = days[start : start + CHUNK_DAYS]
-        end = (dt.date.fromisoformat(chunk[-1]) + dt.timedelta(days=1)).isoformat()
-        split_chunk(dump, out_dir, chunk[0], end, spec)
+def _drop_chunk(out_dir: Path, days: list[str]) -> None:
+    """Remove a chunk's staging dirs after its parts are sealed in B2."""
+    for day in days:
+        stamp = day.replace("-", "")
+        for d in out_dir.glob(f"*_{stamp}"):
+            shutil.rmtree(d, ignore_errors=True)
 
 
 def duckdb_rows(part: Path) -> int:
@@ -168,12 +177,54 @@ def verify_upload(spec: TableSpec, out_dir: Path, expected: dict[tuple[str, str]
     return summary
 
 
+def _run_chunk(
+    dump: Path,
+    out_dir: Path,
+    chunk: list[str],
+    expected: dict[tuple[str, str], int],
+    spec: TableSpec,
+) -> dict[str, Any]:
+    """Split, verify and upload ONE chunk, then free its staging dirs."""
+    end = (dt.date.fromisoformat(chunk[-1]) + dt.timedelta(days=1)).isoformat()
+    _drop_chunk(out_dir, chunk)  # a re-run starts each chunk clean
+    split_chunk(dump, out_dir, chunk[0], end, spec)
+    in_chunk = set(chunk)
+    part = verify_upload(spec, out_dir, {k: v for k, v in expected.items() if k[1] in in_chunk})
+    _drop_chunk(out_dir, chunk)  # parts are sealed in B2; free the disk now
+    return part
+
+
 def export_stream(
     spec: TableSpec, expected: dict[tuple[str, str], int], cutoff_day: str, reuse: bool = True
 ) -> dict[str, Any]:
-    """Dump once, split by day, verify against ClickHouse, upload. Returns the summary."""
+    """Dump once, then split -> verify -> upload -> delete ONE chunk at a time.
+
+    The previous form split every day before uploading anything, so the 208 GiB
+    dump and every split part had to coexist (416 GiB on a disk with 249 GiB
+    free). Per-chunk staging bounds the extra space to one week (~25 GiB) and
+    the dump is removed after a fully successful pass.
+    """
     dump = ensure_dump(spec, cutoff_day, reuse)
     days = sorted({day for _, day in expected})
     out_dir = STAGE_ROOT / f"{spec.table}-units"
-    split_dump(dump, out_dir, days, spec)
-    return verify_upload(spec, out_dir, expected)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    own(out_dir)
+    summary: dict[str, Any] = {
+        "table": spec.table,
+        "units": 0,
+        "rows": 0,
+        "bytes": 0,
+        "late": 0,
+        "failed": [],
+        "ok": [],
+    }
+    for start in range(0, len(days), CHUNK_DAYS):
+        part = _run_chunk(dump, out_dir, days[start : start + CHUNK_DAYS], expected, spec)
+        for key in ("units", "rows", "bytes", "late"):
+            summary[key] += part[key]
+        summary["failed"].extend(part["failed"])
+        summary["ok"].extend(part["ok"])
+    if not summary["failed"]:
+        with contextlib.suppress(OSError):
+            dump.unlink()
+    return summary
