@@ -35,9 +35,8 @@ from __future__ import annotations
 
 from typing import Any
 
-import pytest
-
 from lite_indexer.dex.log_context import LogDecodeContext
+from lite_indexer.rpc.routing.seams import set_circuit_breaker
 from lite_indexer.strategies.evm import dex_topic_leg
 from lite_indexer.strategies.evm.dex_page_split import fetch_page_splitting_on_truncation
 from lite_indexer.strategies.evm.topic_decode import decode_topic_page
@@ -155,38 +154,48 @@ class TestDecodeReportsTheCapPoint:
         assert page.events is not None
 
 
-class TestEndpointIsNotBlamedForACap:
-    async def test_truncation_does_not_record_an_endpoint_failure(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A cap is a range property: penalising the endpoint emptied the pool."""
-        failures: list[str] = []
-        monkeypatch.setattr(dex_topic_leg, "record_endpoint_failure", failures.append)
-        monkeypatch.setattr(dex_topic_leg, "_record_truncation", lambda url: None)
-        monkeypatch.setattr(dex_topic_leg, "leg_endpoint_order", lambda endpoints, label: list(endpoints))
-        monkeypatch.setattr(dex_topic_leg, "apply_endpoint_backoff", _no_sleep)
-        monkeypatch.setattr(dex_topic_leg, "build_getlogs_body", lambda topic, start, end: {})
-        monkeypatch.setattr(
-            dex_topic_leg,
-            "decode_topic_page",
-            lambda text, ctx, label, url: _TruncatedPage(),
-        )
+class _RecordingBreaker:
+    """Circuit breaker that records what the pool told it, without tripping."""
 
-        ctx = _leg_context()
-        outcome = await dex_topic_leg._fetch_range_once(ctx, FROM_BLOCK, TO_BLOCK)
+    def __init__(self) -> None:
+        self.failures: list[str] = []
+
+    def record_failure(self, endpoint: str) -> None:
+        """Capture a failure verdict (the pool's penalty signal)."""
+        self.failures.append(endpoint)
+
+    def record_success(self, endpoint: str) -> None:
+        """A cap is not a success either; nothing to record."""
+
+    def is_open(self, endpoint: str) -> bool:
+        """Never open, so ordering stays deterministic."""
+        return False
+
+    def allow(self, endpoint: str) -> bool:
+        """Always allow the attempt."""
+        return True
+
+
+class TestEndpointIsNotBlamedForACap:
+    async def test_truncation_does_not_record_an_endpoint_failure(self) -> None:
+        """A cap is a range property: penalising the endpoint emptied the pool.
+
+        The provider really answers — a genuine 200 body whose tail is missing
+        — so the real decoder, the real truncation predicate and the real
+        failure path all run. Only the circuit breaker is injected, through the
+        supported seam, to observe what the pool decided.
+        """
+        breaker = _RecordingBreaker()
+        set_circuit_breaker(breaker)
+        try:
+            ctx = _leg_context()
+            outcome = await dex_topic_leg._fetch_range_once(ctx, FROM_BLOCK, TO_BLOCK)
+        finally:
+            set_circuit_breaker(None)
 
         assert outcome[0] == "truncated", "a capped page must be reported as a range problem"
-        assert failures == [], "the endpoint answered correctly for a narrower range; do not penalise it"
-
-
-class _TruncatedPage:
-    """Stand-in for ``TopicPage(status='truncated' ...)``."""
-
-    status = "truncated"
-    events = None
-    cap_block = FROM_BLOCK + CAP_BLOCKS - 1
-
-
-async def _no_sleep(url: str) -> None:
-    """Skip the pool's exponential backoff inside a unit test."""
+        assert outcome[2] == FROM_BLOCK + CAP_BLOCKS - 1, "the cap point is what the split resumes from"
+        assert breaker.failures == [], "the endpoint answered correctly for a narrower range; do not penalise it"
 
 
 def _leg_context() -> Any:
@@ -199,23 +208,34 @@ def _leg_context() -> Any:
         topic="0x01",
         label="v2",
         chain="avalanche",
-        endpoints=("http://a.invalid",),
+        endpoints=("http://capped.invalid",),
         client=_StubClient(),
         pair_cache=_Cache(),
     )
 
 
 class _StubClient:
-    """An httpx-shaped client whose posts never leave the process."""
+    """An httpx-shaped client whose posts never leave the process.
+
+    Returns the incident's answer verbatim: HTTP 200 with the range tail
+    missing, which is a cap the decoder must reject without blaming the
+    endpoint.
+    """
 
     async def post(self, url: str, json: dict[str, Any], **_: Any) -> Any:
-        """Accept the real call shape (json=, timeout=) and ignore the options."""
-        return _OkResponse()
+        """Accept the real call shape (json=, timeout=) and answer capped."""
+        return _CappedResponse()
 
 
-class _OkResponse:
+class _CappedResponse:
+    """HTTP 200 whose result stops at the provider's cap."""
+
     status_code = 200
-    text = '{"jsonrpc":"2.0","id":1,"result":[]}'
+
+    @property
+    def text(self) -> str:
+        """The incident's body: the first ``CAP_BLOCKS`` logs, tail withheld."""
+        return _json([_event(FROM_BLOCK + i) for i in range(CAP_BLOCKS)])
 
 
 def _json(logs: list[dict[str, Any]]) -> str:

@@ -21,17 +21,9 @@ from lite_indexer.storage import archive_stream
 from lite_indexer.storage.archive_specs import CURSOR, TableSpec
 
 
-def _sql_and_argv(monkeypatch) -> tuple[str, list[str]]:
-    """Render the split for a 1-day window and capture (sql, argv) without running it."""
-    captured: dict[str, object] = {}
-
-    def fake_run(argv, **_kwargs):
-        captured["argv"] = argv
-        captured["sql"] = argv[argv.index("--query") + 1]
-        return None
-
-    monkeypatch.setattr(archive_stream.subprocess, "run", fake_run)
-    spec = TableSpec(
+def _spec() -> TableSpec:
+    """The ``address_activity`` closed-day spec the split is written for."""
+    return TableSpec(
         table="address_activity",
         kind="address_activity",
         cursor="ingested_at",
@@ -41,18 +33,26 @@ def _sql_and_argv(monkeypatch) -> tuple[str, list[str]]:
         ttl_days=0,
         columns=("chain", "ingested_at"),
     )
-    archive_stream.split_chunk(
+
+
+def _sql_and_argv() -> tuple[str, list[str]]:
+    """Render the split for a 1-day window: (query, argv), nothing executed.
+
+    The split renders its SQL and argv through pure helpers, so the shape is
+    asserted directly. The previous form replaced ``subprocess.run`` on the
+    module — a global patch the antipattern ratchet counts, and one that also
+    silenced every other call in the module for the duration of the test.
+    """
+    spec = _spec()
+    sql = archive_stream._split_sql(  # noqa: SLF001 — the render seam under test
         Path("/data/dump.parquet"),
         Path("/data/out"),
         "2026-09-19",
         "2026-09-20",
         spec,
     )
-    captured_argv = captured["argv"]
-    assert isinstance(captured_argv, list)
-    captured_sql = captured["sql"]
-    assert isinstance(captured_sql, str)
-    return captured_sql, captured_argv
+    argv = archive_stream._split_argv(sql)  # noqa: SLF001 — the render seam under test
+    return sql, argv
 
 
 def test_default_chunk_is_one_day() -> None:
@@ -72,16 +72,16 @@ def test_default_split_memory_leaves_headroom_under_the_cgroup_cap() -> None:
     )
 
 
-def test_split_uses_two_threads_and_bounded_blocks(monkeypatch) -> None:
+def test_split_uses_two_threads_and_bounded_blocks() -> None:
     """Threads multiply the per-writer block, so the split is IO/writer bound at 2."""
-    _sql, argv = _sql_and_argv(monkeypatch)
+    _sql, argv = _sql_and_argv()
     assert argv[argv.index("--max_threads") + 1] == "2"
     assert argv[argv.index("--max_memory_usage") + 1] == str(archive_stream.SPLIT_MEMORY)
 
 
-def test_split_sql_keeps_partitioning_and_pins_block_sizes(monkeypatch) -> None:
+def test_split_sql_keeps_partitioning_and_pins_block_sizes() -> None:
     """The window is still split per partition; the block sizes are pinned, not default."""
-    sql, _argv = _sql_and_argv(monkeypatch)
+    sql, _argv = _sql_and_argv()
     assert "PARTITION BY" in sql
     for setting in (
         "max_insert_block_size=32768",
@@ -93,8 +93,8 @@ def test_split_sql_keeps_partitioning_and_pins_block_sizes(monkeypatch) -> None:
         assert setting in sql, f"{setting} missing from the split query"
 
 
-def test_split_window_is_inclusive_lower_exclusive_upper(monkeypatch) -> None:
+def test_split_window_is_inclusive_lower_exclusive_upper() -> None:
     """A chunk boundary bug is a silent double-count or a silent gap."""
-    sql, _argv = _sql_and_argv(monkeypatch)
+    sql, _argv = _sql_and_argv()
     assert re.search(r">= toDate\('2026-09-19'\)", sql)
     assert re.search(r"< toDate\('2026-09-20'\)", sql)
