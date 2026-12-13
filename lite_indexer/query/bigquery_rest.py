@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Callable, Iterator
-from typing import Any
+from typing import Any, cast
 
 import httpx
 
@@ -55,8 +55,11 @@ def _token(creds_path: str | None) -> str:
     cached = _TOKEN_CACHE.get(path)
     if cached and cached[1] - 60 > time.time():
         return str(cached[0].token)
-    creds = service_account.Credentials.from_service_account_file(
-        path, scopes=["https://www.googleapis.com/auth/bigquery"]
+    creds = cast(
+        "Any",
+        service_account.Credentials.from_service_account_file(  # type: ignore[no-untyped-call]
+            path, scopes=["https://www.googleapis.com/auth/bigquery"]
+        ),
     )
     creds.refresh(Request())
     expires = creds.expiry.timestamp() if creds.expiry else time.time() + 3000
@@ -77,7 +80,7 @@ def _http(
         if is_quota_error(detail):
             raise BigQueryQuotaError(detail)
         raise RuntimeError(f"bigquery_rest {resp.status_code}: {detail}")
-    return resp.json()
+    return cast("dict[str, Any]", resp.json())
 
 
 def _param_spec(entry: tuple[str, str, Any]) -> dict[str, Any]:

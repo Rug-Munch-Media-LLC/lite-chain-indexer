@@ -62,6 +62,13 @@ logger = get_logger(__name__)
 _MAX_DDL_ATTEMPTS = 3
 _ddl_attempts = 0
 
+
+def _reset_ddl_attempts(attempts: int = 0) -> None:
+    """Set the attempt counter — the seam a caller uses to start a fresh budget."""
+    global _ddl_attempts
+    _ddl_attempts = attempts
+
+
 # Columns every wallet-history query needs. The projection drops the
 # heavy token_symbol/token_name/ingested_at/source columns entirely.
 # ``chain`` is emitted explicitly as the first projection column.
