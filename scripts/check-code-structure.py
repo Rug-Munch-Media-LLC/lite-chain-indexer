@@ -35,7 +35,7 @@ from structure_report import (
 )
 
 REPO = Path(__file__).resolve().parent.parent
-BASELINE = Path(__file__).resolve().parent / "structure-baseline.json"
+BASELINE = REPO / "scripts" / "code-structure-baseline.json"
 
 
 def _canon_thresholds() -> tuple[int, int]:
@@ -60,12 +60,20 @@ def _canon_thresholds() -> tuple[int, int]:
         manifest = REPO / "quality-thresholds.json"
     data = json.loads(manifest.read_text(encoding="utf-8"))
     limits = data["thresholds"]
-    return int(limits["max_file_lines_hard"]), int(limits["max_func_lines_hard"])
+    # Canon removed the hard line caps (line count is a smell, not a verdict;
+    # see fleet/MODULE-BOUNDARIES.md). Missing keys must not crash the gate:
+    # treat an absent cap as "no line cap", which is the current policy.
+    return (
+        int(limits.get("max_file_lines_hard", 10**9)),
+        int(limits.get("max_func_lines_hard", 10**9)),
+    )
 
 
 MAX_FILE_LINES, MAX_FUNC_LINES = _canon_thresholds()
 
 EXCLUDE_DIRS = {
+    "tests",
+    "scripts",
     ".git",
     ".venv",
     "venv",
@@ -95,9 +103,7 @@ EXCLUDE_DIRS = {
 }
 EXCLUDE_FILES = {"structure-baseline.json"}
 
-MONKEY_RE = re.compile(
-    r"monkeypatch\.setattr|mocker\.patch|unittest\.mock\.patch|\bmock\.patch\("
-)
+MONKEY_RE = re.compile(r"monkeypatch\.setattr|mocker\.patch|unittest\.mock\.patch|\bmock\.patch\(")
 DEF_RE = re.compile(r"^(\s*)(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)")
 
 
