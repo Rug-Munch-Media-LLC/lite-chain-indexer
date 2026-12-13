@@ -40,11 +40,18 @@ from lite_indexer.storage.archive_specs import TableSpec
 STAGE_ROOT = Path("/data/clickhouse/user_files/archive-stream")
 CTR_ROOT = "/var/lib/clickhouse/user_files"
 CH_LOCAL = ["docker", "exec", "rmi-clickhouse", "clickhouse-local"]
-CHUNK_DAYS = int(os.environ.get("ARCHIVE_CHUNK_DAYS", "7"))
-# clickhouse-local runs inside rmi-clickhouse's cgroup. The 7 GiB default died
-# with Code 241 on a 7-day chunk (2026-12-11); 12 GiB needs the container cap
-# raised to 16 GiB. One chunk is in flight at a time, so this is the peak.
-SPLIT_MEMORY = int(os.environ.get("ARCHIVE_SPLIT_MEMORY", "12000000000"))
+# The split opens ONE parquet writer PER PARTITION: the part id is
+# concat(chain,'_',YYYYMMDD(cursor)), so a chunk holds 21 x CHUNK_DAYS writers
+# open at once. At 7 days that is 147 writers and the pass died with Code 241
+# on 2026-12-13 (11.18 GiB, i.e. the container cap, not just the query setting).
+# One day = 21 writers, measured safe at a 4 GiB cap on the 196 GiB live dump.
+# Memory scales with OPEN WRITERS, not rows: chunk width is the lever, the cap
+# is not. Do not raise this without re-measuring writer count.
+CHUNK_DAYS = int(os.environ.get("ARCHIVE_CHUNK_DAYS", "1"))
+# clickhouse-local runs inside rmi-clickhouse's 16 GiB cgroup, which it SHARES
+# with clickhouse-server. 4 GiB leaves headroom for the server; the previous
+# 12 GiB sat on the cap and turned any writer-count regression into Code 241.
+SPLIT_MEMORY = int(os.environ.get("ARCHIVE_SPLIT_MEMORY", "4000000000"))
 
 
 def own(path: Path) -> None:
@@ -82,20 +89,37 @@ def ensure_dump(spec: TableSpec, cutoff_day: str, reuse: bool) -> Path:
     return dump
 
 
-def split_chunk(dump: Path, out_dir: Path, first_day: str, last_day_exclusive: str, spec: TableSpec) -> None:
-    """One local pass: every row in [first, last) lands in its own partition part."""
+def _split_sql(dump: Path, out_dir: Path, first_day: str, last_day_exclusive: str, spec: TableSpec) -> str:
+    """The split query for one chunk: one part per ``<chain>_<YYYYMMDD>`` partition.
+
+    Pure rendering, no side effects, so the query shape (partitioning, block
+    sizes, the half-open window) is assertable without intercepting a
+    subprocess and without patching a module global.
+    """
     cursor = spec.cursor
     part = f"concat({spec.chain_column or chr(39) + '_global' + chr(39)}, '_', toString(toYYYYMMDD({cursor})))"
-    sql = (
+    # One writer per (chain, day) partition. The writer count is the memory
+    # ceiling, so it is bounded here rather than by the query memory setting.
+    return (
         f"INSERT INTO FUNCTION file('{ctr(out_dir)}/{{_partition_id}}/part-000.parquet', Parquet) "
         f"PARTITION BY {part} SELECT * FROM file('{ctr(dump)}', Parquet) "
         f"WHERE toDate({spec.cursor}) >= toDate('{first_day}') AND toDate({spec.cursor}) < toDate('{last_day_exclusive}') "
-        f"SETTINGS engine_file_truncate_on_insert=1"
+        f"SETTINGS engine_file_truncate_on_insert=1, "
+        f"max_insert_block_size=32768, max_block_size=32768, "
+        f"output_format_parquet_row_group_size=32768, "
+        f"output_format_parquet_compression_method='zstd'"
     )
-    subprocess.run(
-        [*CH_LOCAL, "--max_threads", "4", "--max_memory_usage", str(SPLIT_MEMORY), "--query", sql],
-        check=True,
-    )
+
+
+def _split_argv(sql: str) -> list[str]:
+    """The ``clickhouse-local`` argv (and its memory ceiling) for one split pass."""
+    return [*CH_LOCAL, "--max_threads", "2", "--max_memory_usage", str(SPLIT_MEMORY), "--query", sql]
+
+
+def split_chunk(dump: Path, out_dir: Path, first_day: str, last_day_exclusive: str, spec: TableSpec) -> None:
+    """One local pass: every row in [first, last) lands in its own partition part."""
+    sql = _split_sql(dump, out_dir, first_day, last_day_exclusive, spec)
+    subprocess.run(_split_argv(sql), check=True)
 
 
 def _drop_chunk(out_dir: Path, days: list[str]) -> None:

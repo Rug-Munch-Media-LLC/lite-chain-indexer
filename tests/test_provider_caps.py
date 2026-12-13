@@ -10,12 +10,32 @@ per-endpoint throttle:
 * TIP-class traffic is unaffected by provider backoff of another provider
 
 Hermetic — no network, no disk.
+
+TIME IS INJECTED, NOT MEASURED. The two Retry-After cases used to arm a real
+sub-50 ms window and then assert that a wall-clock reading of the subsequent
+``await`` exceeded a floor:
+
+    limiter.record_response("alchemy", 429, {"Retry-After": "0.05"})
+    started = time.perf_counter()
+    await limiter.acquire("alchemy")
+    assert time.perf_counter() - started >= 0.04
+
+That asserts the interval between two statements is under 10 ms — true on an
+idle host, false on a ``pytest-xdist -n 8`` worker, where a scheduler slice
+between the two statements consumes part of the window and the remaining sleep
+shrinks below the floor. Reproduced 1 failure in 10 runs under ``-n 8`` on
+pristine main. The limiter was CORRECT; the test asked the OS for a deadline it
+cannot guarantee.
+
+The limiter therefore takes a ``clock`` seam (default ``time.time``, production
+callers unchanged) and these cases drive a ``FakeClock`` and assert the EXACT
+wait requested — ``slept == [0.05]`` rather than ``elapsed >= 0.04``. A longer
+sleep would not have fixed this; it would only have lowered the failure rate.
 """
 
 from __future__ import annotations
 
 import asyncio
-import time
 
 import pytest
 
@@ -34,6 +54,33 @@ def _clean_provider_limiter():
     PROVIDER_LIMITER.reset()
     yield
     PROVIDER_LIMITER.reset()
+
+
+class FakeClock:
+    """Controllable clock — a fixed instant, never a wall-clock reading."""
+
+    def __init__(self, start: float = 1000.0) -> None:
+        self.now = start
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def recorded_sleeps(monkeypatch):
+    """Capture requested ``asyncio.sleep`` durations instead of sleeping.
+
+    ``ProviderRateLimiter.acquire`` paces via ``asyncio.sleep(wait)``, so the
+    wait it ASKS for is the property under test. Recording it keeps the case
+    deterministic: no wall clock is read, so no scheduler slice can move it.
+    """
+    slept: list[float] = []
+
+    async def _sleep(delay: float) -> None:
+        slept.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", _sleep)
+    return slept
 
 
 class TestConcurrencyCap:
@@ -115,13 +162,16 @@ class TestProviderRetryAfter:
         assert limiter.state_for("alchemy")["rate_limit_hits"] == 0
 
     @pytest.mark.asyncio
-    async def test_acquire_honors_provider_backoff(self):
-        limiter = ProviderRateLimiter(rps=0.0, max_concurrency=4)
+    async def test_acquire_honors_provider_backoff(self, recorded_sleeps):
+        clock = FakeClock()
+        limiter = ProviderRateLimiter(rps=0.0, max_concurrency=4, clock=clock)
         limiter.record_response("alchemy", 429, {"Retry-After": "0.05"})
-        started = time.perf_counter()
         await limiter.acquire("alchemy")
         limiter.release("alchemy")
-        assert time.perf_counter() - started >= 0.04
+        # EXACT ask, not "at least 40 ms of wall clock". The account backoff is
+        # armed at clock=1000.0 until 1000.05, so the pacing sleep is exactly
+        # that window — asserted to the requested value, not raced.
+        assert recorded_sleeps == [pytest.approx(0.05, abs=1e-9)]
 
 
 class TestProviderGrouping:
@@ -190,9 +240,15 @@ class TestPerKeyAccounts:
         assert len(kid) == 16
 
     @pytest.mark.asyncio
-    async def test_provider_slot_uses_global_limiter(self):
+    async def test_provider_slot_uses_global_limiter(self, recorded_sleeps, monkeypatch):
+        # The module-level limiter is the object under test here, so it gets the
+        # fake clock too — the point is that provider_slot() routes through it.
+        clock = FakeClock()
+        monkeypatch.setattr(PROVIDER_LIMITER, "_clock", clock)
         PROVIDER_LIMITER.record_response("helius", 429, {"Retry-After": "0.03"})
-        started = time.perf_counter()
         async with provider_slot("helius"):
             pass
-        assert time.perf_counter() - started >= 0.02
+        # provider_slot() must pace on the account's 30 ms window: an exact
+        # requested duration proves the global limiter is in the path, where a
+        # wall-clock floor only proved the machine was slow enough.
+        assert recorded_sleeps == [pytest.approx(0.03, abs=1e-9)]
