@@ -36,6 +36,21 @@ from ._base import SolanaMixinBase
 logger = get_logger(__name__)
 
 
+def transfer_route(window: int, head: int | None, to_slot: int) -> str:
+    """Choose the extraction path for one sync window.
+
+    Width alone misses the stale case: a 9-slot window 26.29M slots behind head
+    routes to the signature walk, which can only see the newest signatures at
+    the tip and returns zero in-window events forever (measured 2026-12-11).
+    A window older than the fast band must use blockwise regardless of width.
+    """
+    if window > SIG_WINDOW_MAX_SLOTS:
+        return "blockwise"
+    if head is not None and to_slot < head - SIG_WINDOW_MAX_SLOTS:
+        return "blockwise"
+    return "signature"
+
+
 class TransfersMixin(SolanaMixinBase):
     """SPL token transfer extraction for the Solana strategy."""
 
@@ -116,13 +131,16 @@ class TransfersMixin(SolanaMixinBase):
         #     parse pre/post token balances for tracked mints. ~1 RPC per
         #     slot, ALL mints covered per call.
         window = to_slot - from_slot
+        head = await self.fetch_block_number()
+        route = transfer_route(window, head, to_slot)
         logger.info(
             "solana_fetch_route",
             window=window,
+            head=head,
             threshold=SIG_WINDOW_MAX_SLOTS,
-            path="blockwise" if window > SIG_WINDOW_MAX_SLOTS else "signature",
+            path=route,
         )
-        if window > SIG_WINDOW_MAX_SLOTS:
+        if route == "blockwise":
             events = await self._fetch_transfers_blockwise(from_slot, to_slot)
             logger.info("solana_blockwise_result", events=len(events))
             return events
