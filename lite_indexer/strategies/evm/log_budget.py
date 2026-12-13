@@ -55,13 +55,23 @@ def is_truncated_log_response(
     if not logs:
         return False
 
-    numbers = [_block_number(log) for log in logs]
-    present = [n for n in numbers if n is not None]
-    if not present:
+    last = last_present_block(logs)
+    if last is None:
         # Unparseable block numbers: we cannot prove the tail is covered.
         return True
 
-    return max(present) < to_block - TAIL_SLACK_BLOCKS
+    return last < to_block - TAIL_SLACK_BLOCKS
+
+
+def last_present_block(logs: list[dict[str, Any]]) -> int | None:
+    """Highest block number actually present in a getLogs page, or ``None``.
+
+    The truncation split needs the block the provider's result cap cut at, so
+    it can resume exactly there instead of guessing a midpoint; parsing lives
+    here so the predicate and the splitter can never disagree about it.
+    """
+    present = [n for n in (_block_number(log) for log in logs) if n is not None]
+    return max(present) if present else None
 
 
 def _block_number(log: dict[str, Any]) -> int | None:
@@ -78,4 +88,4 @@ def _block_number(log: dict[str, Any]) -> int | None:
         return None
 
 
-__all__ = ["TAIL_SLACK_BLOCKS", "is_truncated_log_response"]
+__all__ = ["TAIL_SLACK_BLOCKS", "is_truncated_log_response", "last_present_block"]

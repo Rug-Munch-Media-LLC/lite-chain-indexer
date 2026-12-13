@@ -22,6 +22,7 @@ import httpx
 from lite_indexer.config import RPC_TIMEOUT
 from lite_indexer.dex.log_context import LogDecodeContext
 from lite_indexer.logging import get_logger
+from lite_indexer.metrics import incr as _metrics_incr
 from lite_indexer.rpc import (
     apply_endpoint_backoff,
     ban_endpoint,
@@ -34,6 +35,7 @@ from lite_indexer.strategies.evm.dex_leg_route import (
     DEX_LEG_CONNECT_TIMEOUT_S,
     leg_start_index,
 )
+from lite_indexer.strategies.evm.dex_page_split import PageOutcome, PageStatus, fetch_page_splitting_on_truncation
 from lite_indexer.strategies.evm.topic_decode import decode_topic_page
 
 logger = get_logger(__name__)
@@ -75,13 +77,55 @@ async def _read_body(response: httpx.Response) -> str:
     return await asyncio.wait_for(asyncio.to_thread(_read_response_text, response), timeout=ATTEMPT_DEADLINE_S)
 
 
+def _record_truncation(url: str) -> None:
+    """Count a capped page WITHOUT penalising the endpoint.
+
+    The endpoint answered correctly for a narrower range, so it must stay in
+    rotation: a failure here is what drove every endpoint into cooldown and
+    turned one wide range into a permanent leg failure (avalanche,
+    2026-12-13). The counter is the only record — the caller bisects.
+    """
+    _metrics_incr("dex_getlogs_truncated_pages")
+    logger.debug("dex_getlogs_truncated_endpoint_kept", endpoint=url[:50])
+
+
+def _fail(url: str) -> tuple[PageStatus, list[dict[str, Any]] | None, int | None]:
+    """Record an endpoint failure and report the leg-failure outcome."""
+    record_endpoint_failure(url)
+    return "failed", None, None
+
+
+def _decode_ok_response(
+    body_text: str,
+    page_ctx: LogDecodeContext,
+    label: str,
+    url: str,
+) -> tuple[PageStatus, list[dict[str, Any]] | None, int | None]:
+    """Turn a 200 body into a page outcome without blaming the endpoint for a cap."""
+    decoded = decode_topic_page(body_text, page_ctx, label, url)
+    if decoded.status == "ok":
+        return "ok", decoded.events, None
+    if decoded.status == "truncated":
+        # A result cap, not an endpoint fault: the caller bisects the range.
+        # Recording a failure here would rotate the whole pool and then fail
+        # the leg, which is the avalanche loop.
+        _record_truncation(url)
+        return "truncated", None, decoded.cap_block
+    return _fail(url)
+
+
 async def attempt_endpoint(
     ctx: LegContext,
     url: str,
     body: dict[str, Any],
     page_ctx: LogDecodeContext,
-) -> tuple[bool, list[dict[str, Any]] | None]:
-    """One endpoint attempt → ``(served, page)``; ``served`` False = try the next."""
+) -> tuple[PageStatus, list[dict[str, Any]] | None, int | None]:
+    """One endpoint attempt → ``(status, events, cap_block)``.
+
+    ``ok`` accepts the page, ``truncated`` means the endpoint is healthy but
+    capped this range (split it, do not blame the endpoint), ``failed`` means
+    the next endpoint should be tried.
+    """
     await apply_endpoint_backoff(url)
     try:
         resp = await asyncio.wait_for(
@@ -92,33 +136,21 @@ async def attempt_endpoint(
             ),
             timeout=ATTEMPT_DEADLINE_S,
         )
-        if resp.status_code == 200:
-            page = decode_topic_page(await _read_body(resp), page_ctx, ctx.label, url)
-            if page is None:
-                record_endpoint_failure(url)
-                return False, None
-            return True, page
         if resp.status_code == 429:
             await handle_rate_limit(url)
-            return False, None
-        record_endpoint_failure(url)
-        return False, None
+            return "failed", None, None
+        if resp.status_code != 200:
+            return _fail(url)
+        return _decode_ok_response(await _read_body(resp), page_ctx, ctx.label, url)
     except TimeoutError:
         # Hard deadline blown: wedged/slow-loris endpoint. Ban it so no other
         # chunk task lands here again this cycle.
         ban_endpoint(url, reason="wedged_response_deadline")
         logger.warning("dex_fetch_wedged_endpoint_banned", endpoint=url[:60], deadline_s=ATTEMPT_DEADLINE_S)
-        return False, None
-    except (httpx.TimeoutException, httpx.ConnectError, httpx.ReadError, httpx.WriteError):
-        record_endpoint_failure(url)
-        return False, None
-    except (httpx.RemoteProtocolError, httpx.LocalProtocolError):
-        record_endpoint_failure(url)
-        return False, None
+        return "failed", None, None
     except (httpx.HTTPError, ConnectionError, OSError, ValueError, KeyError, TypeError) as exc:
         logger.warning("dex_fetch_unexpected", chain=ctx.chain, endpoint=url[:50], error=str(exc)[:80])
-        record_endpoint_failure(url)
-        return False, None
+        return _fail(url)
 
 
 async def fetch_range(
@@ -126,11 +158,65 @@ async def fetch_range(
     range_start: int,
     range_end: int,
 ) -> list[dict[str, Any]] | None:
-    """Fetch one block range, rotating the endpoint start for this leg.
+    """Fetch one block range, bisecting it when the provider caps the page.
 
-    Returns the longest decoded page, or ``None`` when every endpoint failed
-    for the range (``[]`` would be indistinguishable from "no swaps in range").
+    Returns the events for the whole range, or ``None`` when the range cannot
+    be served — ``None`` (not ``[]``) so "the pool is down" stays
+    distinguishable from "this range has no swaps", and the caller keeps
+    failing closed.
+
+    A truncated page used to be counted as TOTAL leg failure (2026-12-13:
+    avalanche range 99096655-99096664, 258 ``dex_getlogs_truncated``, 34
+    ``dex_fetch_total_failure``, 31 ``sync_slice_timeout``, ``slices_done=0``
+    — the same ten blocks retried forever). The page is a cap on the RANGE,
+    so the range is split in-line; only a half that exhausts its depth and
+    the whole endpoint rotation fails.
     """
+
+    async def _fetch_page(page_start: int, page_end: int) -> PageOutcome:
+        return await _fetch_range_once(ctx, page_start, page_end)
+
+    return await fetch_page_splitting_on_truncation(_fetch_page, range_start, range_end)
+
+
+def _farthest_cap(seen: int | None, cap_block: int | None) -> int | None:
+    """Keep the FARTHEST cap seen: the tightest provable tail to resume from."""
+    if cap_block is None:
+        return seen
+    return max(cap_block, seen) if seen is not None else cap_block
+
+
+async def _rotate_endpoints(
+    ctx: LegContext,
+    body: dict[str, Any],
+    page_ctx: LogDecodeContext,
+) -> tuple[list[dict[str, Any]] | None, int | None]:
+    """Try endpoints in order until one serves the range whole.
+
+    Returns ``(page, capped_at)``: ``page`` is the first complete answer, else
+    ``None``; ``capped_at`` is the farthest cap any endpoint reported.
+    """
+    capped_at: int | None = None
+    for url in leg_endpoint_order(ctx.endpoints, ctx.label):
+        status, page, cap_block = await attempt_endpoint(ctx, url, body, page_ctx)
+        if status == "ok":
+            # This endpoint covers the range tail, so it served the range in
+            # full; all endpoints serve identical chain data. Stopping here is
+            # what removes the old 5x RPC cost over the whole endpoint set.
+            return page, capped_at
+        if status == "truncated":
+            # Per-endpoint result caps differ, so a capped page is not final:
+            # keep rotating and let a wider endpoint serve the range whole.
+            capped_at = _farthest_cap(capped_at, cap_block)
+    return None, capped_at
+
+
+async def _fetch_range_once(
+    ctx: LegContext,
+    range_start: int,
+    range_end: int,
+) -> PageOutcome:
+    """One endpoint-rotation pass over one block range, no splitting."""
     body = build_getlogs_body(ctx.topic, range_start, range_end)
     page_ctx = LogDecodeContext(
         chain=ctx.chain,
@@ -139,17 +225,9 @@ async def fetch_range(
         topic=ctx.topic,
         pair_tokens=ctx.pair_cache.all,
     )
-    best_result: list[dict[str, Any]] | None = None
-    for url in leg_endpoint_order(ctx.endpoints, ctx.label):
-        served, page = await attempt_endpoint(ctx, url, body, page_ctx)
-        if not served:
-            continue
-        # The response covers the range tail, so this endpoint served the range
-        # in full; all endpoints serve identical chain data. The old guard
-        # ``len(parsed) == len(logs)`` was unreachable because the decoder
-        # filters non-Swap logs, so every chunk queried ALL endpoints
-        # (5x RPC cost, 5x latency on busy chains).
-        if page is not None and (best_result is None or len(page) > len(best_result)):
-            best_result = page
-        break
-    return best_result
+    page, capped_at = await _rotate_endpoints(ctx, body, page_ctx)
+    if page is not None:
+        return "ok", page, None
+    # No endpoint served the range in full. If any of them capped it, this is a
+    # range-width problem the caller can bisect — NOT a leg failure.
+    return ("truncated", None, capped_at) if capped_at is not None else ("failed", None, None)
