@@ -89,13 +89,18 @@ def ensure_dump(spec: TableSpec, cutoff_day: str, reuse: bool) -> Path:
     return dump
 
 
-def split_chunk(dump: Path, out_dir: Path, first_day: str, last_day_exclusive: str, spec: TableSpec) -> None:
-    """One local pass: every row in [first, last) lands in its own partition part."""
+def _split_sql(dump: Path, out_dir: Path, first_day: str, last_day_exclusive: str, spec: TableSpec) -> str:
+    """The split query for one chunk: one part per ``<chain>_<YYYYMMDD>`` partition.
+
+    Pure rendering, no side effects, so the query shape (partitioning, block
+    sizes, the half-open window) is assertable without intercepting a
+    subprocess and without patching a module global.
+    """
     cursor = spec.cursor
     part = f"concat({spec.chain_column or chr(39) + '_global' + chr(39)}, '_', toString(toYYYYMMDD({cursor})))"
     # One writer per (chain, day) partition. The writer count is the memory
     # ceiling, so it is bounded here rather than by the query memory setting.
-    sql = (
+    return (
         f"INSERT INTO FUNCTION file('{ctr(out_dir)}/{{_partition_id}}/part-000.parquet', Parquet) "
         f"PARTITION BY {part} SELECT * FROM file('{ctr(dump)}', Parquet) "
         f"WHERE toDate({spec.cursor}) >= toDate('{first_day}') AND toDate({spec.cursor}) < toDate('{last_day_exclusive}') "
@@ -104,10 +109,17 @@ def split_chunk(dump: Path, out_dir: Path, first_day: str, last_day_exclusive: s
         f"output_format_parquet_row_group_size=32768, "
         f"output_format_parquet_compression_method='zstd'"
     )
-    subprocess.run(
-        [*CH_LOCAL, "--max_threads", "2", "--max_memory_usage", str(SPLIT_MEMORY), "--query", sql],
-        check=True,
-    )
+
+
+def _split_argv(sql: str) -> list[str]:
+    """The ``clickhouse-local`` argv (and its memory ceiling) for one split pass."""
+    return [*CH_LOCAL, "--max_threads", "2", "--max_memory_usage", str(SPLIT_MEMORY), "--query", sql]
+
+
+def split_chunk(dump: Path, out_dir: Path, first_day: str, last_day_exclusive: str, spec: TableSpec) -> None:
+    """One local pass: every row in [first, last) lands in its own partition part."""
+    sql = _split_sql(dump, out_dir, first_day, last_day_exclusive, spec)
+    subprocess.run(_split_argv(sql), check=True)
 
 
 def _drop_chunk(out_dir: Path, days: list[str]) -> None:
