@@ -18,7 +18,9 @@ python3 scripts/rpc-fill-day.py --chain bsc --date 2026-11-05 --dry-run   # boun
 ```
 
 Exit 0 only when BOTH proofs are present: the B2 object + manifest for the day,
-AND ClickHouse rows for that day's block range.
+AND ClickHouse rows for that day's block range **all falling on that one date**.
+The driver prints `ch_rows_by_date` and a `verdict`, so a unit whose rows drifted
+to another date reports FAILED instead of counting itself correct.
 
 ## The four steps, and which existing piece each one reuses
 
@@ -55,9 +57,9 @@ Two guards now make that impossible:
 | proof | value |
 |---|---|
 | block range | 43 513 045 → 43 556 208 (43 200 blocks) |
-| B2 objects | `part-000.parquet` 869 717 B, `manifest.json` 444 B |
+| B2 objects | `part-000.parquet` 868 912 B, `manifest.json` 444 B |
 | manifest | `rows 44760`, `source rpc_backfill`, `date 2026-11-05` |
-| parquet (duckdb) | 44 760 rows, 5 011 blocks, ts `2026-11-05 00:00:01` → `23:58:47` |
+| parquet (duckdb) | 44 760 rows, ts `2026-11-05 00:00:01` → `23:58:47` |
 | ClickHouse (by block-date) | **2026-11-05 only — 44 760 rows**, blocks 43 513 045 → 43 556 208 |
 | wrong-date rows | **0** (was 3 202 before the fix) |
 

@@ -3,23 +3,22 @@
 This is a JOIN, not a reimplementation: the endpoint pool and its circuit
 breakers (:mod:`lite_indexer.rpc`), the in-call range splitter
 (:mod:`lite_indexer.rpc.client_logs`), the transfer parser
-(:func:`lite_indexer.dex.transfers.parse_transfer_logs`) and the timestamp
-enricher (:func:`lite_indexer.rpc.fetch_block_timestamps`) are the existing,
-measured pieces. What this module adds is the day loop: iterate the day's block
-range in chunks, fetch several chunks at once, flush rows as they arrive, and
-persist the resume cursor after each chunk.
+(:func:`lite_indexer.dex.transfers.parse_transfer_logs`) and the pool's batching
+are the existing, measured pieces. What this module adds is the day loop: iterate
+the day's block range in chunks, fetch several at once, flush rows as they arrive,
+and persist the resume cursor after each chunk.
 
 WHY ROWS ARE FLUSHED PER CHUNK
     A busy bsc day is millions of rows. Holding them to build a parquet would put
     the day in memory; the archive writer already stages through NDJSON for
-    exactly this reason, so the day is appended to that file chunk by chunk and
-    memory stays flat.
+    exactly this reason, so the day is appended chunk by chunk and memory stays
+    flat.
 
 WHY AN EXHAUSTED CHUNK IS AN ERROR, NOT AN EMPTY RESULT
     ``None`` from ``get_logs`` means the endpoint REFUSED (rate limit, 403, a
-    result cap it would not split). Treating that as "no logs" produces a unit
-    that looks complete and silently omits rows — the failure mode the whole
-    archive exists to prevent.
+    result cap it would not split). Reading that as "no logs" produces a unit that
+    looks complete and silently omits rows — the failure the archive exists to
+    prevent.
 """
 
 from __future__ import annotations
@@ -27,7 +26,8 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -35,7 +35,7 @@ from lite_indexer.chains.endpoints import GET_LOGS_ENDPOINTS
 from lite_indexer.config import TRANSFER_EVENT_TOPIC
 from lite_indexer.dex.transfers import parse_transfer_logs
 from lite_indexer.fill.rpc_day_bounds import day_window
-from lite_indexer.fill.rpc_day_timestamps import check_within_day, exact_timestamps
+from lite_indexer.fill.rpc_day_timestamps import DayWindow, exact_timestamps
 from lite_indexer.logging import get_logger
 from lite_indexer.query.sqd_day_state import WindowState, save_state
 from lite_indexer.rpc import RpcClient
@@ -43,21 +43,20 @@ from lite_indexer.rpc.pool import get_best_endpoint
 
 logger = get_logger(__name__)
 
-#: Blocks per request the run STARTS at. Several bsc providers cap a topic-only
-#: range far lower; ``get_logs`` splits in-call when one says so, so this is a
-#: starting width and not a promise.
-DEFAULT_CHUNK_BLOCKS = 500
-
-#: Chunks in flight at once. The pool is rate-limited per endpoint and shared
-#: with the live indexer, so this is a politeness bound.
-DEFAULT_CONCURRENCY = 4
-
-#: Full passes over the endpoint list per chunk before the day is abandoned.
-DEFAULT_CHUNK_ATTEMPTS = 3
-
 
 class DayFetchError(RuntimeError):
     """A chunk could not be fetched from any endpoint, so the day is incomplete."""
+
+
+@dataclass(frozen=True, slots=True)
+class FetchConfig:
+    """How hard to push the pool, and where the day's progress lives."""
+
+    stage: Path
+    state_dir: Path
+    chunk_blocks: int = 500
+    concurrency: int = 4
+    attempts: int = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +81,16 @@ class DayFetch:
         }
 
 
+@dataclass
+class _Progress:
+    """Mutable counters for one run, kept out of the closures that update them."""
+
+    rows: int = 0
+    chunks_done: int = 0
+    window: DayWindow | None = None
+    pending_blocks: set[int] = field(default_factory=set)
+
+
 def _endpoints(chain: str) -> list[str]:
     pool = list(GET_LOGS_ENDPOINTS.get(chain) or [])
     if not pool:
@@ -101,12 +110,9 @@ def _spans(first: int, last: int, width: int) -> list[tuple[int, int]]:
 
 
 async def _chunk_logs(
-    client: RpcClient,
-    chain: str,
-    endpoints: list[str],
-    span: tuple[int, int],
-    attempts: int,
+    client: RpcClient, chain: str, endpoints: list[str], span: tuple[int, int], attempts: int
 ) -> list[dict[str, Any]]:
+    """Raw logs for one span, trying the pool in order; a refusal is never empty."""
     from_block, to_block = span
     for attempt in range(1, attempts + 1):
         for endpoint in endpoints:
@@ -124,14 +130,19 @@ async def _chunk_logs(
     raise DayFetchError(f"chunk {from_block}-{to_block} refused by every endpoint")
 
 
+def _iso(epoch: int) -> str:
+    """Epoch seconds → the ISO-8601 form both the archive and the writer parse."""
+    return datetime.fromtimestamp(epoch, UTC).isoformat()
+
+
 def _archive_rows(
     events: Iterable[dict[str, Any]], chain: str, ts_by_block: dict[int, str], ingested_at: str
 ) -> list[dict[str, Any]]:
-    """Parsed events → archive rows, in the registry column order.
+    """Parsed events → archive rows.
 
-    ``block_timestamp`` comes from the enricher, never from ``now()``: an empty
-    timestamp falls back to the ingest instant in the ClickHouse writer, which
-    would file historical rows under today's partition.
+    ``block_timestamp`` is mandatory in spirit: an empty value falls back to
+    ``now()`` in the ClickHouse writer, which would file historical rows under
+    today's partition, so the caller resolves every block first.
     """
     rows: list[dict[str, Any]] = []
     for event in events:
@@ -153,13 +164,6 @@ def _archive_rows(
     return rows
 
 
-def _iso(epoch: int) -> str:
-    """Epoch seconds → the ISO-8601 form the archive and writer both parse."""
-    from datetime import UTC, datetime
-
-    return datetime.fromtimestamp(epoch, UTC).isoformat()
-
-
 def _append(path: Path, rows: list[dict[str, Any]]) -> None:
     with path.open("a", encoding="utf-8") as fh:
         for row in rows:
@@ -167,53 +171,51 @@ def _append(path: Path, rows: list[dict[str, Any]]) -> None:
             fh.write("\n")
 
 
-async def _run(
+async def _emit(
+    client: RpcClient,
     chain: str,
-    day: str,
-    first_block: int,
-    last_block: int,
-    stage: Path,
-    state_dir: Path,
-    chunk_blocks: int,
-    concurrency: int,
-    attempts: int,
-) -> DayFetch:
-    from datetime import UTC, datetime
+    endpoints: list[str],
+    span: tuple[int, int],
+    logs: list[dict[str, Any]],
+    cfg: FetchConfig,
+    progress: _Progress,
+    ingested_at: str,
+) -> None:
+    """Parse one chunk, date it exactly, append it, advance the cursor."""
+    window = progress.window
+    assert window is not None  # set by _run before any chunk is scheduled
+    events = parse_transfer_logs(logs, chain, span[0], span[1])
+    blocks = {int(ev["blockNumber"]) for ev in events}
+    stamps = await exact_timestamps(client, endpoints, blocks, chain) if blocks else {}
+    window.check(stamps)
+    rows = _archive_rows(events, chain, {b: _iso(ts) for b, ts in stamps.items()}, ingested_at)
+    _append(cfg.stage, rows)
+    progress.rows += len(rows)
+    progress.chunks_done += 1
+    progress.pending_blocks.add(span[1] + 1)
 
+
+async def _run(chain: str, day: str, bounds: tuple[int, int], cfg: FetchConfig) -> DayFetch:
+    """Drive every chunk of the day and return what it cost."""
+    first_block, last_block = bounds
     client = RpcClient()
     endpoints = _endpoints(chain)
-    state = WindowState(
-        chain=chain,
-        table="evm_transfers",
-        day=day,
-        next_block=first_block,
-        last_block=last_block,
-    )
+    state = WindowState(chain=chain, table="evm_transfers", day=day, next_block=first_block, last_block=last_block)
+    started = day_window(day)
+    progress = _Progress(window=DayWindow(chain=chain, start=started[0], end=started[1]))
     ingested_at = datetime.now(UTC).isoformat()
-    day_start, day_end = day_window(day)
-    spans = _spans(first_block, last_block, chunk_blocks)
-    sem = asyncio.Semaphore(concurrency)
-    total = 0
+    spans = _spans(first_block, last_block, cfg.chunk_blocks)
+    sem = asyncio.Semaphore(cfg.concurrency)
 
     async def one(span: tuple[int, int]) -> tuple[tuple[int, int], list[dict[str, Any]]]:
         async with sem:
-            return span, await _chunk_logs(client, chain, endpoints, span, attempts)
+            return span, await _chunk_logs(client, chain, endpoints, span, cfg.attempts)
 
-    pending = [one(span) for span in spans]
-    for done, coro in enumerate(asyncio.as_completed(pending), start=1):
+    for done, coro in enumerate(asyncio.as_completed([one(s) for s in spans]), start=1):
         span, logs = await coro
-        events = parse_transfer_logs(logs, chain, span[0], span[1])
-        blocks = {int(ev["blockNumber"]) for ev in events}
-        # Exact, not sampled: an interpolated timestamp moves rows out of the day
-        # this unit is filed under (measured: 3 202/44 760 on fraxtal 2026-11-05).
-        stamps = await exact_timestamps(client, endpoints, blocks, chain) if blocks else {}
-        check_within_day(stamps, day_start, day_end, chain)
-        ts_map = {b: _iso(ts) for b, ts in stamps.items()}
-        rows = _archive_rows(events, chain, ts_map, ingested_at)
-        _append(stage, rows)
-        total += len(rows)
-        state.next_block = span[1] + 1
-        save_state(state_dir, state)
+        await _emit(client, chain, endpoints, span, logs, cfg, progress, ingested_at)
+        state.next_block = max(progress.pending_blocks)
+        save_state(cfg.state_dir, state)
         if done % 20 == 0 or done == len(spans):
             logger.info(
                 "rpc_day_progress",
@@ -221,44 +223,23 @@ async def _run(
                 day=day,
                 chunks_done=done,
                 chunks_total=len(spans),
-                rows=total,
+                rows=progress.rows,
             )
-    state.rows_so_far = total
+    state.rows_so_far = progress.rows
     state.complete = True
-    save_state(state_dir, state)
-    return DayFetch(chain, day, first_block, last_block, len(spans), total)
+    save_state(cfg.state_dir, state)
+    return DayFetch(chain, day, first_block, last_block, len(spans), progress.rows)
 
 
-def fetch_day(
-    chain: str,
-    day: str,
-    first_block: int,
-    last_block: int,
-    stage: Path,
-    state_dir: Path,
-    *,
-    chunk_blocks: int = DEFAULT_CHUNK_BLOCKS,
-    concurrency: int = DEFAULT_CONCURRENCY,
-    attempts: int = DEFAULT_CHUNK_ATTEMPTS,
-) -> DayFetch:
-    """Fetch the day's transfers into ``stage`` (NDJSON) and mark its cursor done.
+def fetch_day(chain: str, day: str, bounds: tuple[int, int], cfg: FetchConfig) -> DayFetch:
+    """Fetch the day's transfers into ``cfg.stage`` and mark its cursor done.
 
     Raises:
-        DayFetchError: when any chunk is refused by every endpoint. The caller
-            must not publish a partially fetched day.
+        DayFetchError: when any chunk is refused by every endpoint. A partially
+            fetched day must not be published.
+        TimestampError: when a block cannot be dated exactly, or dates outside
+            the day the unit will be filed under.
     """
-    stage.parent.mkdir(parents=True, exist_ok=True)
-    stage.unlink(missing_ok=True)
-    return asyncio.run(
-        _run(
-            chain,
-            day,
-            first_block,
-            last_block,
-            stage,
-            state_dir,
-            chunk_blocks,
-            concurrency,
-            attempts,
-        )
-    )
+    cfg.stage.parent.mkdir(parents=True, exist_ok=True)
+    cfg.stage.unlink(missing_ok=True)
+    return asyncio.run(_run(chain, day, bounds, cfg))

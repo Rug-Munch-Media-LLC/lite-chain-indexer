@@ -2,22 +2,24 @@
 
 The unit is written by :func:`lite_indexer.archive.unit_writer.write_unit` — the
 repo's only verify-then-upload writer — so the object lands at
-``<remote>/<chain>/<table>/<date>/part-000.parquet`` with the same row-count gate
-every other unit passes. This module adds the two things that writer does not do
-for a unit that did not come from ClickHouse:
-
-``manifest.json``
-    The sibling manifest the lake readers and ``bootstrap`` already expect. Same
-    shape and location ``storage/archive_export.py`` produces, so a day produced
-    from RPC is indistinguishable downstream — except for ``source``, which says
-    where the rows came from.
+``<remote>/<chain>/<table>/<date>/part-000.parquet`` and passes the same row-count
+gate as every other unit. This module adds the three things that writer does not
+do for a unit that did not come from ClickHouse:
 
 ``schema gate``
     The staged NDJSON is checked against the registry spec
     (:data:`lite_indexer.storage.archive_specs.ARCHIVE_TABLES`) BEFORE the upload.
     A parquet whose columns drifted from the registry would pass the row-count
-    check and break every reader, which is the one failure the count gate cannot
-    see.
+    check and break every reader — the one failure the count gate cannot see.
+
+``manifest.json``
+    The sibling manifest the lake readers and ``bootstrap`` already expect, in the
+    shape and location ``storage/archive_export.py`` produces, so a day produced
+    from RPC is indistinguishable downstream except for ``source``.
+
+``provenance``
+    ``source`` names where the rows came from, because a re-derived day and an
+    exported day must never be confused by a later reader.
 """
 
 from __future__ import annotations
@@ -26,6 +28,8 @@ import hashlib
 import json
 import subprocess
 import tempfile
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +44,17 @@ TABLE = "evm_transfers"
 
 class DayPublishError(RuntimeError):
     """The unit could not be proven correct, so it was not published."""
+
+
+@dataclass(frozen=True, slots=True)
+class PublishRequest:
+    """Which day to publish, from which stage, and under what provenance."""
+
+    chain: str
+    day: str
+    stage: Path
+    source: str
+    remote: str = DEFAULT_REMOTE
 
 
 def schema_columns() -> tuple[str, ...]:
@@ -62,6 +77,14 @@ def _check_schema(stage: Path) -> int:
     return rows
 
 
+def _staged_rows(stage: Path) -> Any:
+    """Row dicts for the writer, one at a time."""
+    with stage.open(encoding="utf-8") as fh:
+        for line in fh:
+            if line.strip():
+                yield json.loads(line)
+
+
 def _read_back(key: str) -> bytes:
     proc = subprocess.run(["rclone", "cat", key], capture_output=True, check=False)
     if proc.returncode != 0:
@@ -69,7 +92,7 @@ def _read_back(key: str) -> bytes:
     return proc.stdout
 
 
-def _manifest(spec: UnitSpec, key: str, rows: int, payload: bytes, source: str) -> dict[str, Any]:
+def _manifest(spec: UnitSpec, rows: int, payload: bytes, source: str) -> dict[str, Any]:
     """The manifest ``storage/archive_export.py`` writes, plus ``source``."""
     return {
         "v": 1,
@@ -83,15 +106,15 @@ def _manifest(spec: UnitSpec, key: str, rows: int, payload: bytes, source: str) 
         "md5": hashlib.md5(payload, usedforsecurity=False).hexdigest(),  # noqa: S324 — integrity, not auth
         "part": "part-000.parquet",
         "predicate": f"chain = '{spec.chain}' AND toDate(block_timestamp) = toDate('{spec.date}')",
-        "exported_at": __import__("datetime").datetime.now(__import__("datetime").UTC).isoformat(),
+        "exported_at": datetime.now(UTC).isoformat(),
         "clickhouse_rows": rows,
         "source": source,
     }
 
 
-def _upload_manifest(manifest: dict[str, Any], chain: str, date: str, remote: str) -> str:
-    key = f"{remote}/{chain}/{TABLE}/{date}/manifest.json"
-    with tempfile.TemporaryDirectory(prefix=f"manifest-{chain}-") as tmp:
+def _upload_manifest(manifest: dict[str, Any], req: PublishRequest) -> str:
+    key = f"{req.remote}/{req.chain}/{TABLE}/{req.day}/manifest.json"
+    with tempfile.TemporaryDirectory(prefix=f"manifest-{req.chain}-") as tmp:
         local = Path(tmp) / "manifest.json"
         local.write_text(json.dumps(manifest, indent=2, sort_keys=True))
         proc = subprocess.run(["rclone", "copyto", str(local), key], capture_output=True, text=True, check=False)
@@ -100,41 +123,31 @@ def _upload_manifest(manifest: dict[str, Any], chain: str, date: str, remote: st
     return key
 
 
-def publish_day(chain: str, day: str, stage: Path, *, source: str, remote: str = DEFAULT_REMOTE) -> dict[str, Any]:
+def publish_day(req: PublishRequest) -> dict[str, Any]:
     """Publish the staged day and its manifest; return the proof of both.
-
-    Args:
-        chain: Chain name as the archive spells it.
-        day: ``YYYY-MM-DD``.
-        stage: NDJSON of rows produced by the fetch step, in registry order.
-        source: Provenance string recorded in the manifest and ClickHouse rows.
-        remote: Destination root.
-
-    Returns:
-        ``{"key", "manifest_key", "rows", "bytes", "verified"}``.
 
     Raises:
         DayPublishError: on schema drift, an empty stage, or a failed upload.
-        write_unit's WriteError propagates unchanged — a mismatch is a corrupt
-            unit, never a warning.
+        WriteError (from ``write_unit``): on a row-count or size mismatch. A
+            mismatch is a corrupt unit, never a warning.
     """
-    rows = _check_schema(stage)
+    rows = _check_schema(req.stage)
     if rows == 0:
-        raise DayPublishError(f"stage holds no rows for {chain} {day}")
+        raise DayPublishError(f"stage holds no rows for {req.chain} {req.day}")
 
-    def _rows() -> Any:
-        with stage.open(encoding="utf-8") as fh:
-            for line in fh:
-                if line.strip():
-                    yield json.loads(line)
-
-    spec = UnitSpec(chain=chain, table=TABLE, date=day, expected_rows=rows)
-    result = write_unit(spec, _rows(), remote=remote)
+    spec = UnitSpec(chain=req.chain, table=TABLE, date=req.day, expected_rows=rows)
+    result = write_unit(spec, _staged_rows(req.stage), remote=req.remote)
 
     payload = _read_back(result.key)
-    manifest = _manifest(spec, result.key, rows, payload, source)
-    manifest_key = _upload_manifest(manifest, chain, day, remote)
-    logger.info("rpc_day_published", chain=chain, day=day, key=result.key, rows=rows, bytes=result.bytes_written)
+    manifest_key = _upload_manifest(_manifest(spec, rows, payload, req.source), req)
+    logger.info(
+        "rpc_day_published",
+        chain=req.chain,
+        day=req.day,
+        key=result.key,
+        rows=rows,
+        bytes=result.bytes_written,
+    )
     return {
         "key": result.key,
         "manifest_key": manifest_key,

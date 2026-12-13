@@ -77,18 +77,22 @@ def _row(**over: object) -> dict[str, object]:
     return base
 
 
+def _request(stage: Path) -> rpc_day_publish.PublishRequest:
+    return rpc_day_publish.PublishRequest(chain="bsc", day="2026-11-05", stage=stage, source="rpc_backfill")
+
+
 def test_publish_rejects_schema_drift_before_upload(tmp_path: Path) -> None:
     drifted = _row()
     drifted.pop("log_index")
     stage = _stage(tmp_path, [drifted])
     with pytest.raises(rpc_day_publish.DayPublishError, match="schema drift"):
-        rpc_day_publish.publish_day("bsc", "2026-11-05", stage, source="rpc_backfill")
+        rpc_day_publish.publish_day(_request(stage))
 
 
 def test_publish_rejects_an_empty_stage(tmp_path: Path) -> None:
     stage = _stage(tmp_path, [])
     with pytest.raises(rpc_day_publish.DayPublishError, match="no rows"):
-        rpc_day_publish.publish_day("bsc", "2026-11-05", stage, source="rpc_backfill")
+        rpc_day_publish.publish_day(_request(stage))
 
 
 class _FakeWriter:
@@ -106,7 +110,7 @@ def test_ingest_maps_archive_rows_to_writer_events(tmp_path: Path, monkeypatch) 
     writer = _FakeWriter()
     monkeypatch.setattr(rpc_day_ingest, "ClickHouseWriter", lambda: writer)
 
-    handled = rpc_day_ingest.ingest_day("bsc", stage, source="rpc_backfill")
+    handled = rpc_day_ingest.ingest_day("bsc", stage, "rpc_backfill")
 
     assert handled == 1
     event = writer.batches[0][0]
@@ -132,11 +136,12 @@ def test_exact_timestamps_raises_when_a_block_is_unresolved(monkeypatch) -> None
         asyncio.run(run())
 
 
-def test_check_within_day_rejects_a_row_outside_the_unit_date() -> None:
+def test_window_check_rejects_a_row_outside_the_unit_date() -> None:
     """The check that catches the 3 202/44 760 wrong-date rows measured on fraxtal."""
-    from lite_indexer.fill.rpc_day_timestamps import TimestampError, check_within_day
+    from lite_indexer.fill.rpc_day_timestamps import DayWindow, TimestampError
 
     start, end = rpc_day_bounds.day_window("2026-11-05")
-    check_within_day({1: start + 10}, start, end, "fraxtal")
+    window = DayWindow(chain="fraxtal", start=start, end=end)
+    window.check({1: start + 10})
     with pytest.raises(TimestampError, match="outside the day"):
-        check_within_day({1: end + 5}, start, end, "fraxtal")
+        window.check({1: end + 5})
