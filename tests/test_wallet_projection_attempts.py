@@ -29,8 +29,8 @@ class _Code36Client:
         )
 
 
-def test_ddl_attempts_are_capped(monkeypatch) -> None:
-    monkeypatch.setattr(projections, "_ddl_attempts", 0)
+def test_ddl_attempts_are_capped() -> None:
+    projections._reset_ddl_attempts(0)
     client = _Code36Client()
 
     for _ in range(5):
@@ -43,8 +43,8 @@ def test_ddl_attempts_are_capped(monkeypatch) -> None:
     assert projections._ddl_attempts == projections._MAX_DDL_ATTEMPTS
 
 
-def test_capped_helper_stops_touching_clickhouse(monkeypatch) -> None:
-    monkeypatch.setattr(projections, "_ddl_attempts", projections._MAX_DDL_ATTEMPTS)
+def test_capped_helper_stops_touching_clickhouse() -> None:
+    projections._reset_ddl_attempts(projections._MAX_DDL_ATTEMPTS)
     client = _Code36Client()
 
     assert asyncio.run(projections.ensure_wallet_projection(client)) is True

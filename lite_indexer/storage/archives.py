@@ -242,7 +242,7 @@ async def fetch_solana_bigquery(
         if credentials_path:
             from google.oauth2 import service_account  # lazy import
 
-            credentials = service_account.Credentials.from_service_account_file(
+            credentials = service_account.Credentials.from_service_account_file(  # type: ignore[no-untyped-call]
                 credentials_path,
                 scopes=["https://www.googleapis.com/auth/bigquery"],
             )
