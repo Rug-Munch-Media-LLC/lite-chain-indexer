@@ -74,11 +74,14 @@ def test_assess_separates_loadable_from_no_source():
 
 def test_defects_separate_a_hole_from_a_stall():
     """bsc sat two days behind while every alert read green: that is a stall."""
-    stalled = {"chain": "bsc", "last_day": "2026-12-11", "missing_count": 3}
+    stalled = {"chain": "bsc", "last_day": "2026-12-11", "missing_count": 3,
+               "tip_day": "2026-12-11", "recent_day": "2026-12-11"}
     assert verdict.defects(stalled, LAST_EXPECTED) == ["stall", "gap"]
-    healthy = {"chain": "base", "last_day": LAST_EXPECTED, "missing_count": 0}
+    healthy = {"chain": "base", "last_day": LAST_EXPECTED, "missing_count": 0,
+               "tip_day": LAST_EXPECTED, "recent_day": LAST_EXPECTED}
     assert verdict.defects(healthy, LAST_EXPECTED) == []
-    empty = {"chain": "blast", "last_day": None, "missing_count": 5}
+    empty = {"chain": "blast", "last_day": None, "missing_count": 5,
+             "tip_day": None, "recent_day": None}
     assert verdict.defects(empty, LAST_EXPECTED) == ["stall", "gap"]
 
 
@@ -156,7 +159,41 @@ def test_main_prints_a_table_even_when_it_passes(monkeypatch, capsys):
     day_window = window.window(90, TODAY)
     loaded = {"base": set(day_window)}
     monkeypatch.setattr(client, "loaded_days", lambda *_a, **_k: loaded)
+    monkeypatch.setattr(client, "tip_days", lambda *_a, **_k: {})
     assert _load_gate().main([]) == 0
     out = capsys.readouterr().out
     assert "base" in out
     assert f"window {day_window[0]}..{day_window[-1]}" in out
+
+
+def test_inverted_tip_is_not_reported_as_a_stall():
+    """bsc 2026-12-13: healthy daemon, but its live tail was stamped 2026-10-24.
+
+    Calling that a `stall` sends an operator to restart a daemon that is
+    already advancing — the wrong fix for a timestamp-resolution defect.
+    """
+    from lite_indexer.coverage import integrity  # noqa: PLC0415 - local import keeps the test honest
+
+    assert integrity.defect_for("2026-10-24", "2026-12-11", LAST_EXPECTED) == "inverted"
+    assert integrity.defect_for("2026-12-01", "2026-12-01", LAST_EXPECTED) == "stall"
+    assert integrity.defect_for(LAST_EXPECTED, LAST_EXPECTED, LAST_EXPECTED) is None
+    assert integrity.defect_for("2026-12-11", "2026-12-11", LAST_EXPECTED) == "stall"
+
+
+def test_integral_tip_within_tolerance_is_not_inverted():
+    """A tip one day behind is a stall, not an inversion — the two must not blur."""
+    from lite_indexer.coverage import integrity  # noqa: PLC0415
+
+    assert not integrity.is_inverted("2026-12-11", "2026-12-12")
+    assert integrity.is_inverted("2026-12-10", "2026-12-12")
+    assert not integrity.is_inverted(None, "2026-12-12")
+
+
+def test_defects_report_inverted_and_stall_exclusively():
+    """One tip defect at a time, so the reported cause matches the real one."""
+    inverted = {"last_day": "2026-12-11", "missing_count": 0,
+                "tip_day": "2026-10-24", "recent_day": "2026-12-13"}
+    assert verdict.defects(inverted, LAST_EXPECTED) == ["inverted"]
+    stalled = {"last_day": "2026-12-01", "missing_count": 0,
+               "tip_day": "2026-12-01", "recent_day": "2026-12-01"}
+    assert verdict.defects(stalled, LAST_EXPECTED) == ["stall"]

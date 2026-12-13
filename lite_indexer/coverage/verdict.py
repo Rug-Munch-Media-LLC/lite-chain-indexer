@@ -9,6 +9,8 @@ green.
 
 from __future__ import annotations
 
+from lite_indexer.coverage import integrity
+
 
 def _bounds(have: set[str]) -> tuple[str | None, str | None]:
     """First and last day held, or a pair of Nones for a chain with nothing."""
@@ -27,8 +29,14 @@ def _loadability(missing: list[str], sources: set[str] | None) -> dict:
     }
 
 
-def assess(chain: str, have: set[str], day_window: list[str], sources: set[str] | None) -> dict:
-    """Loaded/missing days for one chain, plus loadability when sources are known."""
+def assess(
+    chain: str,
+    have: set[str],
+    day_window: list[str],
+    sources: set[str] | None = None,
+    tip: dict[str, str] | None = None,
+) -> dict:
+    """Loaded/missing days for one chain, plus loadability and tip integrity."""
     missing = [day for day in day_window if day not in have]
     first_day, last_day = _bounds(have)
     report = {
@@ -41,14 +49,21 @@ def assess(chain: str, have: set[str], day_window: list[str], sources: set[str] 
         "missing_count": len(missing),
     }
     report.update(_loadability(missing, sources))
+    report.update(tip or {"tip_day": last_day, "recent_day": last_day})
     return report
 
 
 def defects(report: dict, last_expected: str) -> list[str]:
-    """Named defects for one chain: `stall` (tip behind) and `gap` (missing day)."""
+    """Named defects for one chain: `inverted`, `stall`, and/or `gap`.
+
+    `inverted` and `stall` are mutually exclusive: a mis-stamped tip is not a
+    stopped walker, and reporting both would send an operator to restart a
+    healthy daemon.
+    """
     found = []
-    if not report["last_day"] or report["last_day"] < last_expected:
-        found.append("stall")
+    tip_defect = integrity.defect_for(report.get("tip_day"), report.get("recent_day"), last_expected)
+    if tip_defect:
+        found.append(tip_defect)
     if report["missing_count"]:
         found.append("gap")
     return found

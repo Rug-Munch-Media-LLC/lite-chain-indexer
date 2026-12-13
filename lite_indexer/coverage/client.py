@@ -75,3 +75,33 @@ def loaded_days(table: str, day_window: list[str]) -> dict[str, set[str]]:
     if not days:
         raise CoverageError(f"{table} returned no rows in {day_window[0]}..{day_window[-1]}")
     return days
+
+
+def tip_days(table: str) -> dict[str, dict[str, str]]:
+    """Per chain: the day of its HIGHEST block, beside its newest day at all.
+
+    The two are normally the same or one apart. When the highest block_number
+    carries a materially older `toDate(block_timestamp)` than the table's
+    newest rows, the timestamp is inverted against block number and every
+    day-based verdict for that chain is untrustworthy (measured 2026-12-13 on
+    bsc: block 129,551,191 stamped 2026-10-24 while block 120,030,267 carried
+    2026-12-11).
+
+    `argMax` is the reason this is one query: the tip's day must come from the
+    row holding the highest block number, not from the highest day seen.
+    """
+    cfg = {key: _pick(key) for key in _ALIASES}
+    sql = (
+        "SELECT chain, toString(argMax(toDate(block_timestamp), block_number)) AS tip_day, "
+        "toString(max(toDate(block_timestamp))) AS recent_day "
+        f"FROM {cfg['database']}.{table} "
+        "WHERE block_timestamp >= today() - 400 "
+        "GROUP BY chain FORMAT TSV"
+    )
+    tips: dict[str, dict[str, str]] = {}
+    for line in _query(cfg, sql).splitlines():
+        chain, sep, rest = line.partition("\t")
+        tip_day, sep2, recent_day = rest.partition("\t")
+        if sep and sep2:
+            tips[chain] = {"tip_day": tip_day, "recent_day": recent_day}
+    return tips

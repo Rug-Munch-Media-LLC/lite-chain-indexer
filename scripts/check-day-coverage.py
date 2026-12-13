@@ -52,10 +52,16 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     return ap.parse_args(argv)
 
 
-def _judge(chain: str, args: argparse.Namespace, loaded: dict[str, set[str]], day_window: list[str]) -> dict:
+def _judge(
+    chain: str,
+    args: argparse.Namespace,
+    loaded: dict[str, set[str]],
+    day_window: list[str],
+    tips: dict[str, dict[str, str]],
+) -> dict:
     have = loaded.get(chain, set()) & set(day_window)
     found = sources.source_days(chain, args.table, args.lake, args.remote) if args.source_check else None
-    return verdict.assess(chain, have, day_window, found)
+    return verdict.assess(chain, have, day_window, found, tips.get(chain))
 
 
 def _emit(args: argparse.Namespace, day_window: list[str], reports: list[dict]) -> None:
@@ -66,15 +72,22 @@ def _failed(reports: list[dict], last_expected: str, defect: str) -> list[str]:
     return [r["chain"] for r in reports if defect in verdict.defects(r, last_expected)]
 
 
+_REASONS = {
+    "stall": "stall (tip behind {d})",
+    "inverted": "inverted (tip timestamp older than its own recent data)",
+    "gap": "gap (missing block-days)",
+}
+
+
 def _gate(reports: list[dict], last_expected: str) -> int:
     """1 when any chain has a named defect, 0 when every chain is whole."""
-    stalled = _failed(reports, last_expected, "stall")
-    gapped = _failed(reports, last_expected, "gap")
-    if stalled:
-        print(f"FAIL stall (tip behind {last_expected}): {','.join(stalled)}", file=sys.stderr)
-    if gapped:
-        print(f"FAIL gap (missing block-days): {','.join(gapped)}", file=sys.stderr)
-    return 1 if (stalled or gapped) else 0
+    failed = 0
+    for defect, label in _REASONS.items():
+        chains = _failed(reports, last_expected, defect)
+        if chains:
+            failed = 1
+            print(f"FAIL {label.format(d=last_expected)}: {','.join(chains)}", file=sys.stderr)
+    return failed
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -82,10 +95,11 @@ def main(argv: list[str] | None = None) -> int:
     day_window = window.window(args.days, dt.datetime.now(dt.UTC).date())
     try:
         loaded = client.loaded_days(args.table, day_window)
+        tips = client.tip_days(args.table)
     except client.CoverageError as exc:
         print(f"UNKNOWN: {exc}", file=sys.stderr)
         return UNKNOWN_EXIT
-    reports = [_judge(chain, args, loaded, day_window) for chain in (args.chain or sorted(loaded))]
+    reports = [_judge(c, args, loaded, day_window, tips) for c in (args.chain or sorted(loaded))]
     _emit(args, day_window, reports)
     return _gate(reports, day_window[-1])
 
