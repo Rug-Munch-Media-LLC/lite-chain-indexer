@@ -95,6 +95,22 @@ def _split_point(
     return split_bounds(from_block, to_block)
 
 
+async def _fetch_both_halves(
+    fetch_page: FetchPage,
+    bounds: tuple[tuple[int, int], tuple[int, int]],
+    depth: int,
+) -> list[dict[str, Any]] | None:
+    """Fetch both halves of a split range, failing closed on either half."""
+    (left_from, left_to), (right_from, right_to) = bounds
+    left = await fetch_page_splitting_on_truncation(fetch_page, left_from, left_to, depth=depth + 1)
+    if left is None:
+        return None
+    right = await fetch_page_splitting_on_truncation(fetch_page, right_from, right_to, depth=depth + 1)
+    if right is None:
+        return None
+    return _merge_pages(left, right)
+
+
 async def fetch_page_splitting_on_truncation(
     fetch_page: FetchPage,
     from_block: int,
@@ -117,10 +133,10 @@ async def fetch_page_splitting_on_truncation(
         then fail the chunk closed rather than advance the watermark.
     """
     status, page, cap_block = await fetch_page(from_block, to_block)
-    if status == "ok":
-        return page or []
     if status != "truncated":
-        return None
+        # ``ok`` is a complete page (a quiet range is a real answer, not a
+        # retry); anything else is a pool failure and must fail closed.
+        return (page or []) if status == "ok" else None
 
     bounds = _split_point(from_block, to_block, cap_block, depth)
     if bounds is None:
@@ -135,22 +151,15 @@ async def fetch_page_splitting_on_truncation(
         )
         return None
 
-    (left_from, left_to), (right_from, right_to) = bounds
     logger.warning(
         "dex_truncation_split",
         from_block=from_block,
         to_block=to_block,
         depth=depth,
-        left=(left_from, left_to),
-        right=(right_from, right_to),
+        left=bounds[0],
+        right=bounds[1],
     )
-    left = await fetch_page_splitting_on_truncation(fetch_page, left_from, left_to, depth=depth + 1)
-    if left is None:
-        return None
-    right = await fetch_page_splitting_on_truncation(fetch_page, right_from, right_to, depth=depth + 1)
-    if right is None:
-        return None
-    return _merge_pages(left, right)
+    return await _fetch_both_halves(fetch_page, bounds, depth)
 
 
 __all__ = ["FetchPage", "PageStatus", "fetch_page_splitting_on_truncation"]
