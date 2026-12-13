@@ -83,11 +83,14 @@ class DayFetch:
 
 @dataclass
 class _Progress:
-    """Mutable counters for one run, kept out of the closures that update them."""
+    """Everything one run mutates, so no helper needs six loose arguments."""
 
+    chain: str
+    window: DayWindow
+    endpoints: list[str]
+    ingested_at: str
     rows: int = 0
     chunks_done: int = 0
-    window: DayWindow | None = None
     pending_blocks: set[int] = field(default_factory=set)
 
 
@@ -172,38 +175,41 @@ def _append(path: Path, rows: list[dict[str, Any]]) -> None:
 
 
 async def _emit(
-    client: RpcClient,
-    chain: str,
-    endpoints: list[str],
-    span: tuple[int, int],
-    logs: list[dict[str, Any]],
-    cfg: FetchConfig,
-    progress: _Progress,
-    ingested_at: str,
+    client: RpcClient, span: tuple[int, int], logs: list[dict[str, Any]], cfg: FetchConfig, progress: _Progress
 ) -> None:
     """Parse one chunk, date it exactly, append it, advance the cursor."""
-    window = progress.window
-    assert window is not None  # set by _run before any chunk is scheduled
-    events = parse_transfer_logs(logs, chain, span[0], span[1])
+    events = parse_transfer_logs(logs, progress.chain, span[0], span[1])
     blocks = {int(ev["blockNumber"]) for ev in events}
-    stamps = await exact_timestamps(client, endpoints, blocks, chain) if blocks else {}
-    window.check(stamps)
-    rows = _archive_rows(events, chain, {b: _iso(ts) for b, ts in stamps.items()}, ingested_at)
+    stamps = await exact_timestamps(client, progress.endpoints, blocks, progress.chain) if blocks else {}
+    progress.window.check(stamps)
+    rows = _archive_rows(events, progress.chain, {b: _iso(ts) for b, ts in stamps.items()}, progress.ingested_at)
     _append(cfg.stage, rows)
     progress.rows += len(rows)
     progress.chunks_done += 1
     progress.pending_blocks.add(span[1] + 1)
 
 
-async def _run(chain: str, day: str, bounds: tuple[int, int], cfg: FetchConfig) -> DayFetch:
-    """Drive every chunk of the day and return what it cost."""
+async def fetch_day_async(
+    client: RpcClient, chain: str, day: str, bounds: tuple[int, int], cfg: FetchConfig
+) -> DayFetch:
+    """Drive every chunk of the day on the CALLER's event loop.
+
+    A caller that has already resolved bounds must use this, not :func:`fetch_day`:
+    the pool keeps httpx clients bound to the loop that first used them, so a
+    second ``asyncio.run`` inside one process reuses a client on a closed loop and
+    dies mid-fetch (measured 2026-12-13, "Event loop is closed" after the bounds
+    step had already succeeded).
+    """
     first_block, last_block = bounds
-    client = RpcClient()
     endpoints = _endpoints(chain)
     state = WindowState(chain=chain, table="evm_transfers", day=day, next_block=first_block, last_block=last_block)
     started = day_window(day)
-    progress = _Progress(window=DayWindow(chain=chain, start=started[0], end=started[1]))
-    ingested_at = datetime.now(UTC).isoformat()
+    progress = _Progress(
+        chain=chain,
+        window=DayWindow(chain=chain, start=started[0], end=started[1]),
+        endpoints=endpoints,
+        ingested_at=datetime.now(UTC).isoformat(),
+    )
     spans = _spans(first_block, last_block, cfg.chunk_blocks)
     sem = asyncio.Semaphore(cfg.concurrency)
 
@@ -213,7 +219,7 @@ async def _run(chain: str, day: str, bounds: tuple[int, int], cfg: FetchConfig) 
 
     for done, coro in enumerate(asyncio.as_completed([one(s) for s in spans]), start=1):
         span, logs = await coro
-        await _emit(client, chain, endpoints, span, logs, cfg, progress, ingested_at)
+        await _emit(client, span, logs, cfg, progress)
         state.next_block = max(progress.pending_blocks)
         save_state(cfg.state_dir, state)
         if done % 20 == 0 or done == len(spans):
@@ -234,6 +240,9 @@ async def _run(chain: str, day: str, bounds: tuple[int, int], cfg: FetchConfig) 
 def fetch_day(chain: str, day: str, bounds: tuple[int, int], cfg: FetchConfig) -> DayFetch:
     """Fetch the day's transfers into ``cfg.stage`` and mark its cursor done.
 
+    A convenience wrapper that OWNS its event loop. A caller that has already run
+    an async step in this process must call :func:`fetch_day_async` instead.
+
     Raises:
         DayFetchError: when any chunk is refused by every endpoint. A partially
             fetched day must not be published.
@@ -242,4 +251,4 @@ def fetch_day(chain: str, day: str, bounds: tuple[int, int], cfg: FetchConfig) -
     """
     cfg.stage.parent.mkdir(parents=True, exist_ok=True)
     cfg.stage.unlink(missing_ok=True)
-    return asyncio.run(_run(chain, day, bounds, cfg))
+    return asyncio.run(fetch_day_async(RpcClient(), chain, day, bounds, cfg))

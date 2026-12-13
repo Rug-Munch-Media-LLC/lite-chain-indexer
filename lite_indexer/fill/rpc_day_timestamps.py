@@ -59,10 +59,14 @@ def _parse_stamp(response: dict | None) -> int | None:
     """One JSON-RPC response → epoch seconds, or None when it carries no header."""
     if not response or response.get("error"):
         return None
-    raw = (response.get("result") or {}).get("timestamp")
+    return _to_epoch((response.get("result") or {}).get("timestamp"))
+
+
+def _to_epoch(raw: object) -> int | None:
+    """A JSON-RPC timestamp (hex string or int) as epoch seconds."""
     if raw is None:
         return None
-    return int(raw, 16) if isinstance(raw, str) else int(raw)
+    return int(raw, 16) if isinstance(raw, str) else int(raw)  # type: ignore[arg-type]
 
 
 def _collect(blocks: list[int], results: list[dict | None]) -> dict[int, int]:

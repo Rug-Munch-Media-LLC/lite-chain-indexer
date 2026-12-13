@@ -105,8 +105,7 @@ class _FakeWriter:
 
 
 def test_ingest_maps_archive_rows_to_writer_events(tmp_path: Path, monkeypatch) -> None:
-    emitted = _row()
-    stage = _stage(tmp_path, [emitted])
+    stage = _stage(tmp_path, [_row()])
     writer = _FakeWriter()
     monkeypatch.setattr(rpc_day_ingest, "ClickHouseWriter", lambda: writer)
 
@@ -114,9 +113,7 @@ def test_ingest_maps_archive_rows_to_writer_events(tmp_path: Path, monkeypatch) 
 
     assert handled == 1
     event = writer.batches[0][0]
-    assert event["blockNumber"] == 1
-    assert event["txHash"] == "0xabc"
-    assert event["from"] == "0x1"
+    assert (event["blockNumber"], event["txHash"], event["from"]) == (1, "0xabc", "0x1")
     assert event["blockTimestamp"] == "2026-11-05T00:00:01+00:00"
     assert event["source"] == "rpc_backfill"
 

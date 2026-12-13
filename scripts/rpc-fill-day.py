@@ -39,7 +39,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from lite_indexer.fill.rpc_day_bounds import resolve_bounds  # noqa: E402
-from lite_indexer.fill.rpc_day_fetch import FetchConfig, _endpoints, fetch_day  # noqa: E402
+from lite_indexer.fill.rpc_day_fetch import FetchConfig, _endpoints, fetch_day_async  # noqa: E402
 from lite_indexer.fill.rpc_day_ingest import ingest_day  # noqa: E402
 from lite_indexer.fill.rpc_day_publish import PublishRequest, publish_day  # noqa: E402
 from lite_indexer.query.sqd_day_state import DEFAULT_STATE_DIR  # noqa: E402
@@ -103,59 +103,91 @@ def _day_dates(chain: str, first_block: int, last_block: int) -> dict[str, int]:
     return dates
 
 
-def main() -> int:
-    args = _parse()
-    client = RpcClient()
-    bounds = asyncio.run(resolve_bounds(client, args.chain, _endpoints(args.chain)[0], args.date))
-    first_block, last_block = bounds
-    report: dict[str, object] = {
-        "chain": args.chain,
-        "date": args.date,
-        "first_block": first_block,
-        "last_block": last_block,
-        "block_span": last_block - first_block + 1,
-    }
-    print(json.dumps(report, indent=1), flush=True)
-    if args.dry_run:
-        return 0
+def _resolve(args: argparse.Namespace, cfg: FetchConfig | None) -> tuple[tuple[int, int], object | None]:
+    """Resolve bounds, and optionally fetch the day, on ONE event loop.
 
+    The pool's httpx clients bind to the loop that first used them, so bounds and
+    fetch must never be separate ``asyncio.run`` calls in one process — the second
+    reuses a client on a closed loop and dies mid-fetch (measured 2026-12-13).
+    """
+
+    async def _both():
+        client = RpcClient()
+        bounds = await resolve_bounds(client, args.chain, _endpoints(args.chain)[0], args.date)
+        if cfg is None:
+            return bounds, None
+        return bounds, await fetch_day_async(client, args.chain, args.date, bounds, cfg)
+
+    return asyncio.run(_both())
+
+
+def _run_steps(args: argparse.Namespace) -> dict[str, object]:
+    """Fetch, publish and ingest one day; return the bounds and what each step said."""
     with tempfile.TemporaryDirectory(prefix=f"day-{args.chain}-") as tmp:
-        stage = Path(tmp) / "rows.ndjson"
         cfg = FetchConfig(
-            stage=stage,
+            stage=Path(tmp) / "rows.ndjson",
             state_dir=Path(args.state_dir),
             chunk_blocks=args.chunk_blocks,
             concurrency=args.concurrency,
         )
-        fetched = fetch_day(args.chain, args.date, bounds, cfg)
-        report["fetch"] = fetched.to_dict()
+        bounds, fetched = _resolve(args, cfg)
+        assert fetched is not None  # cfg was supplied, so the day was fetched
         published = publish_day(
-            PublishRequest(chain=args.chain, day=args.date, stage=stage, source=SOURCE, remote=REMOTE)
+            PublishRequest(chain=args.chain, day=args.date, stage=cfg.stage, source=SOURCE, remote=REMOTE)
         )
-        report["publish"] = published
-        report["ingest_handled"] = ingest_day(args.chain, stage, SOURCE)
+        return {
+            "first_block": bounds[0],
+            "last_block": bounds[1],
+            "block_span": bounds[1] - bounds[0] + 1,
+            "fetch": fetched.to_dict(),
+            "publish": published,
+            "ingest_handled": ingest_day(args.chain, cfg.stage, SOURCE),
+        }
 
+
+def _verdict(report: dict[str, object], by_date: dict[str, int], date: str) -> dict[str, object]:
+    """A day is proven only when its rows all claim the date it is filed under."""
+    manifest = report.get("b2", {}).get("manifest") if isinstance(report.get("b2"), dict) else None
+    rows = by_date.get(date, 0)
+    proven = bool(manifest) and list(by_date) == [date] and rows > 0
+    return {
+        "verdict": "PROVEN" if proven else "FAILED",
+        "b2_manifest": bool(manifest),
+        "rows_on_date": rows,
+        "dates_in_range": sorted(by_date),
+    }
+
+
+def main() -> int:
+    args = _parse()
+    if args.dry_run:
+        bounds, _ = _resolve(args, None)
+        print(
+            json.dumps(
+                {
+                    "chain": args.chain,
+                    "date": args.date,
+                    "first_block": bounds[0],
+                    "last_block": bounds[1],
+                    "block_span": bounds[1] - bounds[0] + 1,
+                },
+                indent=1,
+            ),
+            flush=True,
+        )
+        return 0
+
+    report: dict[str, object] = {"chain": args.chain, "date": args.date}
+    report.update(_run_steps(args))
+    first_block = int(report["first_block"])
+    last_block = int(report["last_block"])
     report["b2"] = _b2_proof(args.chain, args.date)
     by_date = _day_dates(args.chain, first_block, last_block)
     report["ch_rows_by_date"] = by_date
     print(json.dumps(report, indent=1, default=str), flush=True)
-
-    rows = by_date.get(args.date, 0)
-    clean = list(by_date) == [args.date] and rows > 0
-    proven = bool(report["b2"]["manifest"]) and clean
-    print(
-        json.dumps(
-            {
-                "verdict": "PROVEN" if proven else "FAILED",
-                "b2_manifest": bool(report["b2"]["manifest"]),
-                "rows_on_date": rows,
-                "dates_in_range": sorted(by_date),
-            },
-            indent=1,
-        ),
-        flush=True,
-    )
-    return 0 if proven else 1
+    verdict = _verdict(report, by_date, args.date)
+    print(json.dumps(verdict, indent=1), flush=True)
+    return 0 if verdict["verdict"] == "PROVEN" else 1
 
 
 if __name__ == "__main__":
