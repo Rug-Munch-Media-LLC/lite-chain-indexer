@@ -16,7 +16,17 @@ WorkingDirectory=@REPO@
 Environment=PYTHONUNBUFFERED=1
 ExecStartPre=@REPO@/scripts/archive-preflight.sh
 ExecStart=@REPO@/.venv/bin/python scripts/archive-stream.py --table address_activity
-TimeoutStartSec=12h
+# 2026-12-13: 12h was sized for a 7-day chunk. The chunk width is now ONE day
+# (memory scales with open parquet writers, not rows -- 21 chains x CHUNK_DAYS),
+# and one day of the split measured 20m57s and 35m47s on the live 196 GiB dump.
+# address_activity holds 71 closed days, so the split phase alone is 25-42h
+# before the dump pass and the uploads are counted: a 12h limit kills a HEALTHY
+# pass partway through, which is a partial pass the next run must redo. Code 241
+# replaced by a timeout is not a fix.
+# TimeoutStartSec=0 is the honest setting for a oneshot whose whole design is one
+# long scan. Progress is observable per chunk -- each chunk is split, verified
+# against ClickHouse and uploaded before the next starts.
+TimeoutStartSec=0
 Nice=15
 IOSchedulingClass=best-effort
 IOSchedulingPriority=7
