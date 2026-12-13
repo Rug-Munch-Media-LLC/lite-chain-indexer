@@ -44,17 +44,33 @@ def lake_days(root: str, chain: str, table: str) -> set[str]:
     return {name for name in stripped if len(name) == _MIN_DATE_LEN}
 
 
+def _bare_day(parts: list[str]) -> str | None:
+    """`<chain>/<YYYY-MM-DD>/...` — the dated directory is the day."""
+    for part in parts[:-1]:
+        if len(part) == _MIN_DATE_LEN and part[4:5] == "-":
+            return part
+    return None
+
+
+def _month_day(month: str, day: str) -> str | None:
+    """`2026/09/20` -> `2026-09-20`, only when both components are two digits."""
+    if len(month) == 2 and len(day) == 2:
+        return f"2026-{month}-{day}"
+    return None
+
+
+def _nested_day(parts: list[str]) -> str | None:
+    """`.../2026/<MM>/<DD>/<HH>/...` — the hourly spool layout."""
+    for index, part in enumerate(parts[:-1]):
+        if part == "2026" and index + 2 < len(parts):
+            return _month_day(parts[index + 1], parts[index + 2])
+    return None
+
+
 def _day_from_path(path: str) -> str | None:
     """The block-day a parquet object belongs to, across both archive layouts."""
     parts = path.split("/")
-    for index, part in enumerate(parts[:-1]):
-        if len(part) == _MIN_DATE_LEN and part[4:5] == "-":
-            return part
-        if part == "2026" and index + 2 < len(parts):
-            month, day = parts[index + 1], parts[index + 2]
-            if len(month) == 2 and len(day) == 2:
-                return f"2026-{month}-{day}"
-    return None
+    return _bare_day(parts) or _nested_day(parts)
 
 
 def archive_days(chain: str, remote: str = "rugmunch-b2") -> set[str]:

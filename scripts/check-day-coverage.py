@@ -62,6 +62,21 @@ def _emit(args: argparse.Namespace, day_window: list[str], reports: list[dict]) 
     print(report.as_json(day_window, reports) if args.json else report.as_table(day_window, reports))
 
 
+def _failed(reports: list[dict], last_expected: str, defect: str) -> list[str]:
+    return [r["chain"] for r in reports if defect in verdict.defects(r, last_expected)]
+
+
+def _gate(reports: list[dict], last_expected: str) -> int:
+    """1 when any chain has a named defect, 0 when every chain is whole."""
+    stalled = _failed(reports, last_expected, "stall")
+    gapped = _failed(reports, last_expected, "gap")
+    if stalled:
+        print(f"FAIL stall (tip behind {last_expected}): {','.join(stalled)}", file=sys.stderr)
+    if gapped:
+        print(f"FAIL gap (missing block-days): {','.join(gapped)}", file=sys.stderr)
+    return 1 if (stalled or gapped) else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parse(argv)
     day_window = window.window(args.days, dt.datetime.now(dt.UTC).date())
@@ -70,17 +85,9 @@ def main(argv: list[str] | None = None) -> int:
     except client.CoverageError as exc:
         print(f"UNKNOWN: {exc}", file=sys.stderr)
         return UNKNOWN_EXIT
-
     reports = [_judge(chain, args, loaded, day_window) for chain in (args.chain or sorted(loaded))]
     _emit(args, day_window, reports)
-
-    stalled = [r["chain"] for r in reports if "stall" in verdict.defects(r, day_window[-1])]
-    gapped = [r["chain"] for r in reports if "gap" in verdict.defects(r, day_window[-1])]
-    if stalled:
-        print(f"FAIL stall (tip behind {day_window[-1]}): {','.join(stalled)}", file=sys.stderr)
-    if gapped:
-        print(f"FAIL gap (missing block-days): {','.join(gapped)}", file=sys.stderr)
-    return 1 if (stalled or gapped) else 0
+    return _gate(reports, day_window[-1])
 
 
 if __name__ == "__main__":

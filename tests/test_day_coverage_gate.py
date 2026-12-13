@@ -44,8 +44,9 @@ def test_window_ends_yesterday_so_today_is_never_missing():
 def test_assess_reports_the_real_44_day_hole():
     """The measured hole: only days actually present count as loaded."""
     day_window = window.window(90, TODAY)
-    have = {day for day in day_window if day >= "2026-11-01"}  # what CH really held
-    report_card = verdict.assess("polygon", have, day_window, None)
+    # What the live table really held: block-days from 2026-11-01 onward only.
+    held = set(day_window[48:])
+    report_card = verdict.assess("polygon", held, day_window, None)
     assert report_card["days_loaded"] == 42
     assert report_card["missing_count"] == 48
     assert report_card["missing"][0] == "2026-09-14"
@@ -136,3 +137,26 @@ def test_json_carries_every_missing_day():
     report_card = verdict.assess("polygon", set(), day_window, None)
     rendered = report.as_json(day_window, [report_card])
     assert '"missing"' in rendered and day_window[0] in rendered
+
+
+def test_script_has_a_main_guard_and_actually_reports():
+    """A gate that prints nothing and exits 0 is the bug it exists to catch.
+
+    Caught live 2026-12-13: a refactor dropped the `__main__` block, so the
+    script became a silent no-op that exited 0 — indistinguishable from a
+    clean bill of health.
+    """
+    source = _SCRIPT.read_text()
+    assert 'if __name__ == "__main__":' in source
+    assert "sys.exit(main())" in source
+
+
+def test_main_prints_a_table_even_when_it_passes(monkeypatch, capsys):
+    """Silence is not a pass: a clean run still names what it checked."""
+    day_window = window.window(90, TODAY)
+    loaded = {"base": set(day_window)}
+    monkeypatch.setattr(client, "loaded_days", lambda *_a, **_k: loaded)
+    assert _load_gate().main([]) == 0
+    out = capsys.readouterr().out
+    assert "base" in out
+    assert f"window {day_window[0]}..{day_window[-1]}" in out
