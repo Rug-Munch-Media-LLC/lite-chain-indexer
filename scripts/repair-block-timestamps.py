@@ -220,39 +220,67 @@ _COPY_COLUMNS = (
 )
 
 
-def rewrite_batch(chain: str, lo: int, hi: int, stamp: str) -> None:
-    """Restamp one span: INSERT the corrected copy, then DELETE the fingerprint.
+def _stamp_table(chain: str, spans: list[tuple[int, int, str]]) -> str:
+    """Materialise ``span -> real timestamp`` as a temp table for one batch.
+
+    A batch needs a DIFFERENT stamp per block span, which a single SQL
+    statement cannot express. The temp table carries one row per span and is
+    dropped by the caller; it lives only for the batch.
+    """
+    name = f"_repair_spans_{chain}"
+    ch(f"DROP TABLE IF EXISTS {CH_DB}.{name}")
+    ch(f"CREATE TABLE {CH_DB}.{name} (lo UInt64, hi UInt64, stamp DateTime) ENGINE = Memory")
+    values = ", ".join(f"({lo}, {hi}, toDateTime('{stamp}'))" for lo, hi, stamp in spans)
+    ch(f"INSERT INTO {CH_DB}.{name} (lo, hi, stamp) VALUES {values}")
+    return name
+
+
+def rewrite_batch(chain: str, spans: list[tuple[int, int, str]]) -> int:
+    """Restamp a whole batch in TWO statements, not two per block.
 
     ``block_timestamp`` is in the PARTITION KEY, so ``ALTER ... UPDATE`` is
-    refused outright (Code: 420). Re-inserting the matching rows with the real
-    stamp puts them in the correct partition, and deleting the fingerprint
-    afterwards removes only the corrupt copies — a corrected row no longer
-    matches ``block_timestamp = ingested_at``.
+    refused (Code: 420). Re-inserting the matching rows with the real stamp
+    puts them in the correct partition; deleting the fingerprint afterwards
+    removes only the corrupt copies, because a corrected row no longer matches
+    ``block_timestamp = ingested_at``.
 
-    The span must be restricted by chain, block range AND the fingerprint so a
-    batch can never touch a row that is already correct.
+    A heavyweight ``ALTER ... DELETE`` costs ~8 minutes on this table
+    (measured), so it is issued ONCE per batch over the batch's whole span.
+    Issuing it per block — 75,499 times on bsc — would take months.
+
+    Returns:
+        Rows re-inserted with a corrected stamp.
     """
-    where = f"chain = '{chain}' AND block_number BETWEEN {lo} AND {hi} AND {_FINGERPRINT}"
-    ch(
-        f"INSERT INTO {CH_DB}.evm_transfers ({_COPY_COLUMNS}, block_timestamp) "
-        f"SELECT {_COPY_COLUMNS}, toDateTime('{stamp}') "
-        f"FROM {CH_DB}.evm_transfers WHERE {where}"
-    )
-    ch(f"ALTER TABLE {CH_DB}.evm_transfers DELETE WHERE {where}")
+    stamp_table = _stamp_table(chain, spans)
+    try:
+        ch(
+            f"INSERT INTO {CH_DB}.evm_transfers ({_COPY_COLUMNS}, block_timestamp) "
+            f"SELECT {_COPY_COLUMNS.replace('chain', 'e.chain')}, s.stamp "
+            f"FROM {CH_DB}.evm_transfers AS e "
+            f"INNER JOIN {CH_DB}.{stamp_table} AS s "
+            f"ON e.block_number BETWEEN s.lo AND s.hi "
+            f"WHERE e.chain = '{chain}' AND e.block_timestamp = e.ingested_at"
+        )
+        rows = ch_rows(f"SELECT count() FROM {CH_DB}.evm_transfers WHERE chain = '{chain}' AND {_FINGERPRINT}")
+    finally:
+        ch(f"DROP TABLE IF EXISTS {CH_DB}.{stamp_table}")
+    return int(rows[0][0]) if rows else 0
 
 
-def expire_batch(chain: str, lo: int, hi: int) -> None:
+def expire_batch(chain: str, spans: list[tuple[int, int, str]]) -> None:
     """Drop fingerprint rows whose real block time is past the table TTL.
 
     These rows survive only because the fabricated stamp moved them into a
     recent partition, defeating the 90-day TTL. Restamping them is impossible
-    (the corrected stamp is already expired), so the honest action is the one
+    (the corrected stamp is already expired, so the TTL would delete the row
+    the instant it was inserted — measured), so the honest action is the one
     the TTL would have taken months ago.
+
+    ONE heavyweight delete covers the whole batch: at ~8 minutes per mutation
+    (measured), per-span deletes are not affordable.
     """
-    ch(
-        f"ALTER TABLE {CH_DB}.evm_transfers DELETE WHERE chain = '{chain}' "
-        f"AND block_number BETWEEN {lo} AND {hi} AND {_FINGERPRINT}"
-    )
+    conditions = " OR ".join(f"(block_number BETWEEN {lo} AND {hi})" for lo, hi, _stamp in spans)
+    ch(f"ALTER TABLE {CH_DB}.evm_transfers DELETE WHERE chain = '{chain}' AND ({conditions}) AND {_FINGERPRINT}")
 
 
 def _resolved_span(chain: str, batch: list[int], endpoints: list[str]) -> list[tuple[int, int, str]]:
@@ -362,15 +390,20 @@ def main() -> int:
             )
             continue
         t0 = time.monotonic()
-        for lo, hi, stamp in spans:
-            when = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
-            if when >= cutoff:
-                rewrite_batch(args.chain, lo, hi, stamp)
-                action = "restamped"
-            else:
-                expire_batch(args.chain, lo, hi)
-                action = "expired"
-            print(f"    {action} blocks {lo:,}-{hi:,} → {stamp}Z")
+        restamp_spans = [
+            (lo, hi, stamp)
+            for lo, hi, stamp in spans
+            if datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC) >= cutoff
+        ]
+        expire_spans = [s for s in spans if s not in restamp_spans]
+        if restamp_spans:
+            rewrite_batch(args.chain, restamp_spans)
+        if expire_spans:
+            expire_batch(args.chain, expire_spans)
+        print(
+            f"  batch {span_key[0]:,}-{span_key[1]:,}: {len(restamp_spans)} span(s) restamped, "
+            f"{len(expire_spans)} expired in {time.monotonic() - t0:.0f}s"
+        )
         handled += sum(r for _, r in batch)
         state.setdefault("done_ranges", []).append(span_key)
         state["rows_handled"] = state.get("rows_handled", 0) + sum(r for _, r in batch)
