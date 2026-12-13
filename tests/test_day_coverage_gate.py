@@ -1,10 +1,11 @@
 """The day-coverage gate must fail on the bug that hid 44 missing days.
 
-Measured 2026-12-13: `wallet_memory.evm_transfers` held 682M rows with a fresh
-tip while 44 of the last 90 block-days did not exist. Every check that counted
-partitions or `ingested_at` reported healthy, because 332,190,356 rows were LATE
-ARRIVALS. These tests pin the measurement to `block_timestamp` and pin the exit
-codes: a gate that cannot fail is not a gate, and UNKNOWN must never be a pass.
+Measured 2026-12-13: `wallet_memory.evm_transfers` held 682M rows and a fresh
+tip while 44 of the last 90 block-days did not exist for any chain. Every check
+that counted partitions or `ingested_at` reported healthy, because 332,190,356
+rows were LATE ARRIVALS. These tests pin the measurement to `block_timestamp`,
+pin the exit codes (an unreadable truth is never a pass), and pin the two
+distinct defects: a hole (`gap`) and a daemon that stopped advancing (`stall`).
 """
 
 from __future__ import annotations
@@ -15,82 +16,123 @@ from pathlib import Path
 
 import pytest
 
+from lite_indexer.coverage import client, report, sources, verdict, window
+
+TODAY = dt.date(2026, 12, 13)
+LAST_EXPECTED = "2026-12-12"
 _SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "check-day-coverage.py"
-_spec = importlib.util.spec_from_file_location("check_day_coverage", _SCRIPT)
-assert _spec and _spec.loader
-gate = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(gate)
+
+
+def _load_gate():
+    """Import the hyphenated CLI script by path; it is the cron/timer entry."""
+    spec = importlib.util.spec_from_file_location("check_day_coverage", _SCRIPT)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def test_window_ends_yesterday_so_today_is_never_missing():
     """A day still being written must not register as a gap."""
-    today = dt.date(2026, 12, 13)
-    days = gate.window(90, today)
+    days = window.window(90, TODAY)
     assert len(days) == 90
-    assert days[-1] == "2026-12-12"
+    assert days[-1] == LAST_EXPECTED
     assert days[0] == "2026-09-14"
     assert "2026-12-13" not in days
 
 
-def test_assess_reports_gap_when_a_day_has_no_rows():
-    """The 44-day hole: only days actually present count as loaded."""
-    day_window = gate.window(90, dt.date(2026, 12, 13))
-    have = {d for d in day_window if d >= "2026-11-01"}  # what CH really held
-    report = gate.assess("polygon", have, day_window, None)
-    assert report["days_loaded"] == 42
-    assert report["missing_count"] == 48
-    assert report["missing"][0] == "2026-09-14"
-    assert report["missing"][-1] == "2026-10-31"
+def test_assess_reports_the_real_44_day_hole():
+    """The measured hole: only days actually present count as loaded."""
+    day_window = window.window(90, TODAY)
+    have = {day for day in day_window if day >= "2026-11-01"}  # what CH really held
+    report_card = verdict.assess("polygon", have, day_window, None)
+    assert report_card["days_loaded"] == 42
+    assert report_card["missing_count"] == 48
+    assert report_card["missing"][0] == "2026-09-14"
+    assert report_card["missing"][-1] == "2026-10-31"
 
 
 def test_assess_never_counts_a_day_outside_the_window():
     """An arrival-delta partition dated today must not inflate coverage."""
-    day_window = gate.window(90, dt.date(2026, 12, 13))
+    day_window = window.window(90, TODAY)
     have = set(day_window) | {"2026-12-13", "2026-09-13"}
-    report = gate.assess("polygon", have & set(day_window), day_window, None)
-    assert report["days_loaded"] == 90
-    assert report["missing_count"] == 0
+    report_card = verdict.assess("polygon", have & set(day_window), day_window, None)
+    assert report_card["days_loaded"] == 90
+    assert report_card["missing_count"] == 0
 
 
 def test_assess_separates_loadable_from_no_source():
-    """A missing day with no lake/archive object cannot be 'loaded' — it is RPC work."""
-    day_window = gate.window(5, dt.date(2026, 12, 13))
+    """A missing day with no lake/archive object is RPC work, not a load."""
+    day_window = window.window(5, TODAY)
     have = {day_window[-1]}
-    sources = {day_window[0], day_window[1]}
-    report = gate.assess("bsc", have, day_window, sources)
-    assert report["missing_loadable"] == [day_window[0], day_window[1]]
-    assert report["missing_without_source"] == day_window[2:-1]
+    known = {day_window[0], day_window[1]}
+    report_card = verdict.assess("bsc", have, day_window, known)
+    assert report_card["missing_loadable"] == [day_window[0], day_window[1]]
+    assert report_card["missing_without_source"] == day_window[2:-1]
+
+
+def test_defects_separate_a_hole_from_a_stall():
+    """bsc sat two days behind while every alert read green: that is a stall."""
+    stalled = {"chain": "bsc", "last_day": "2026-12-11", "missing_count": 3}
+    assert verdict.defects(stalled, LAST_EXPECTED) == ["stall", "gap"]
+    healthy = {"chain": "base", "last_day": LAST_EXPECTED, "missing_count": 0}
+    assert verdict.defects(healthy, LAST_EXPECTED) == []
+    empty = {"chain": "blast", "last_day": None, "missing_count": 5}
+    assert verdict.defects(empty, LAST_EXPECTED) == ["stall", "gap"]
 
 
 def test_lake_days_reads_bare_and_date_prefixed_dirs(tmp_path):
     """Both lake layouts are accepted; a non-date entry is not a day."""
-    d = tmp_path / "polygon" / "evm_transfers"
-    (d / "2026-12-12").mkdir(parents=True)
-    (d / "date=2026-12-11").mkdir()
-    (d / "manifest.json").write_text("{}")
-    assert gate.lake_days(str(tmp_path), "polygon", "evm_transfers") == {
+    table_dir = tmp_path / "polygon" / "evm_transfers"
+    (table_dir / "2026-12-12").mkdir(parents=True)
+    (table_dir / "date=2026-12-11").mkdir()
+    (table_dir / "manifest.json").write_text("{}")
+    assert sources.lake_days(str(tmp_path), "polygon", "evm_transfers") == {
         "2026-12-12",
         "2026-12-11",
     }
 
 
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("2026-09-01/polygon_2026-09-01-part00.parquet", "2026-09-01"),
+        ("2026/09/20/10/polygon_2026-09-20.parquet", "2026-09-20"),
+        ("2026-10-24/polygon_dex_2026-10-24.parquet", "2026-10-24"),
+        ("token_meta_ref/x.parquet", None),
+    ],
+)
+def test_day_from_path_handles_all_three_archive_layouts(path, expected):
+    """The bucket really does carry all three; a wrong parse silently invents days."""
+    assert sources._day_from_path(path) == expected
+
+
 def test_archive_days_requires_a_parquet_object_not_a_directory():
     """An empty date directory is not data — 2026-10-01 held 0 files."""
-    assert gate.archive_days("__no_such_chain__", "rugmunch-b2") == set()
+    assert sources.archive_days("__no_such_chain__") == set()
 
 
 def test_unknown_is_exit_2_and_never_a_pass(monkeypatch):
     """An unreadable truth must exit 2, not 0."""
 
     def boom(*_a, **_k):
-        raise gate.CoverageError("clickhouse unreachable")
+        raise client.CoverageError("clickhouse unreachable")
 
-    monkeypatch.setattr(gate, "loaded_days", boom)
-    monkeypatch.setattr(gate, "query", boom)
-    monkeypatch.setattr("sys.argv", ["check-day-coverage.py"])
-    assert gate.main() == gate.UNKNOWN_EXIT
+    monkeypatch.setattr(client, "loaded_days", boom)
+    assert _load_gate().main([]) == 2
 
 
-@pytest.mark.parametrize("days", [90, 30, 7])
-def test_window_is_always_square(days):
-    assert len(gate.window(days, dt.date(2026, 12, 13))) == days
+def test_table_names_the_gap_instead_of_a_count():
+    """A reader should not have to subtract to learn which days are gone."""
+    day_window = window.window(3, TODAY)
+    report_card = verdict.assess("polygon", {day_window[-1]}, day_window, None)
+    rendered = report.as_table(day_window, [report_card])
+    assert "2026-12-10..2026-12-11" in rendered
+    assert "polygon" in rendered
+
+
+def test_json_carries_every_missing_day():
+    day_window = window.window(3, TODAY)
+    report_card = verdict.assess("polygon", set(), day_window, None)
+    rendered = report.as_json(day_window, [report_card])
+    assert '"missing"' in rendered and day_window[0] in rendered
