@@ -115,3 +115,28 @@ def test_ingest_maps_archive_rows_to_writer_events(tmp_path: Path, monkeypatch) 
     assert event["from"] == "0x1"
     assert event["blockTimestamp"] == "2026-11-05T00:00:01+00:00"
     assert event["source"] == "rpc_backfill"
+
+
+def test_exact_timestamps_raises_when_a_block_is_unresolved(monkeypatch) -> None:
+    """A day that cannot state its timestamps must fail, never interpolate."""
+    from lite_indexer.fill import rpc_day_timestamps
+
+    class _Client:
+        async def call_batch(self, endpoint, calls, fallback=True):
+            return [{"result": {"timestamp": hex(1_793_836_801)}}]
+
+    async def run():
+        return await rpc_day_timestamps.exact_timestamps(_Client(), ["http://x"], {10, 11}, "fraxtal")
+
+    with pytest.raises(rpc_day_timestamps.TimestampError, match="unresolved"):
+        asyncio.run(run())
+
+
+def test_check_within_day_rejects_a_row_outside_the_unit_date() -> None:
+    """The check that catches the 3 202/44 760 wrong-date rows measured on fraxtal."""
+    from lite_indexer.fill.rpc_day_timestamps import TimestampError, check_within_day
+
+    start, end = rpc_day_bounds.day_window("2026-11-05")
+    check_within_day({1: start + 10}, start, end, "fraxtal")
+    with pytest.raises(TimestampError, match="outside the day"):
+        check_within_day({1: end + 5}, start, end, "fraxtal")

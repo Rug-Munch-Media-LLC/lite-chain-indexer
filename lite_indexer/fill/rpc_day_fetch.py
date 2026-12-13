@@ -34,9 +34,11 @@ from typing import Any
 from lite_indexer.chains.endpoints import GET_LOGS_ENDPOINTS
 from lite_indexer.config import TRANSFER_EVENT_TOPIC
 from lite_indexer.dex.transfers import parse_transfer_logs
+from lite_indexer.fill.rpc_day_bounds import day_window
+from lite_indexer.fill.rpc_day_timestamps import check_within_day, exact_timestamps
 from lite_indexer.logging import get_logger
 from lite_indexer.query.sqd_day_state import WindowState, save_state
-from lite_indexer.rpc import RpcClient, fetch_block_timestamps
+from lite_indexer.rpc import RpcClient
 from lite_indexer.rpc.pool import get_best_endpoint
 
 logger = get_logger(__name__)
@@ -151,6 +153,13 @@ def _archive_rows(
     return rows
 
 
+def _iso(epoch: int) -> str:
+    """Epoch seconds → the ISO-8601 form the archive and writer both parse."""
+    from datetime import UTC, datetime
+
+    return datetime.fromtimestamp(epoch, UTC).isoformat()
+
+
 def _append(path: Path, rows: list[dict[str, Any]]) -> None:
     with path.open("a", encoding="utf-8") as fh:
         for row in rows:
@@ -181,6 +190,7 @@ async def _run(
         last_block=last_block,
     )
     ingested_at = datetime.now(UTC).isoformat()
+    day_start, day_end = day_window(day)
     spans = _spans(first_block, last_block, chunk_blocks)
     sem = asyncio.Semaphore(concurrency)
     total = 0
@@ -194,7 +204,11 @@ async def _run(
         span, logs = await coro
         events = parse_transfer_logs(logs, chain, span[0], span[1])
         blocks = {int(ev["blockNumber"]) for ev in events}
-        ts_map = await fetch_block_timestamps(client, endpoints, blocks, chain=chain) if blocks else {}
+        # Exact, not sampled: an interpolated timestamp moves rows out of the day
+        # this unit is filed under (measured: 3 202/44 760 on fraxtal 2026-11-05).
+        stamps = await exact_timestamps(client, endpoints, blocks, chain) if blocks else {}
+        check_within_day(stamps, day_start, day_end, chain)
+        ts_map = {b: _iso(ts) for b, ts in stamps.items()}
         rows = _archive_rows(events, chain, ts_map, ingested_at)
         _append(stage, rows)
         total += len(rows)
