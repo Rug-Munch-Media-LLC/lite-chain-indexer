@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, cast
@@ -103,6 +103,14 @@ class ProviderRateLimiter:
     no locks required). ``acquire``/``release`` bracket a dispatched call and
     enforce both caps; ``record_response`` arms/clears the account-level
     ``Retry-After`` window from real 429/200 responses.
+
+    Args:
+        rps: Requests/sec ceiling per provider account (0 disables pacing).
+        max_concurrency: In-flight ceiling per provider account.
+        max_wait: Hard cap on any single wait (seconds).
+        clock: Wall-clock seam (tests inject a fake). Every ``now`` that is
+            not passed explicitly is read from here, so expiry and pacing can
+            be asserted at an exact instant rather than raced.
     """
 
     def __init__(
@@ -110,10 +118,18 @@ class ProviderRateLimiter:
         rps: float = RPC_PROVIDER_RPS,
         max_concurrency: int = RPC_PROVIDER_MAX_CONCURRENCY,
         max_wait: float = RPC_THROTTLE_MAX_WAIT,
+        *,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         self._rps = max(0.0, float(rps))
         self._max_concurrency = max(0, int(max_concurrency))
         self._max_wait = max(0.0, float(max_wait))
+        # Clock seam: every internal "now" comes from here so a caller (a test)
+        # can pin the instant instead of racing the scheduler. Defaults to the
+        # wall clock, so production behaviour is unchanged. Same seam already
+        # used by ``lite_indexer.query.cache.QueryCache`` and
+        # ``lite_indexer.cli._slot_rotation``.
+        self._clock: Callable[[], float] = clock or time.time
         self._states: dict[str, ProviderState] = {}
         self._semaphores: dict[str, asyncio.Semaphore] = {}
 
@@ -150,7 +166,7 @@ class ProviderRateLimiter:
             Seconds to sleep (0 = call now).
         """
         state = self._state(provider_id)
-        now = time.time() if now is None else now
+        now = self._clock() if now is None else now
 
         if state.in_backoff(now):
             return state.remaining_wait(now)
@@ -172,14 +188,14 @@ class ProviderRateLimiter:
     def mark_sent(self, provider_id: str, now: float | None = None) -> None:
         """Record that a request was dispatched (requests/sec accounting)."""
         state = self._state(provider_id)
-        now = time.time() if now is None else now
+        now = self._clock() if now is None else now
         state.request_times.append(now)
         state.updated_at = now
 
     def record_retry_after(self, provider_id: str, wait: float, now: float | None = None) -> None:
         """Arm an account-level backoff window (provider Retry-After)."""
         state = self._state(provider_id)
-        now = time.time() if now is None else now
+        now = self._clock() if now is None else now
         if wait > 0:
             state.backoff_until = max(state.backoff_until, now + wait)
             state.rate_limit_hits += 1
@@ -205,7 +221,7 @@ class ProviderRateLimiter:
         the streak (half-open probe style).
         """
         state = self._state(provider_id)
-        now = time.time() if now is None else now
+        now = self._clock() if now is None else now
         state.last_status = status
         state.updated_at = now
 
@@ -234,7 +250,7 @@ class ProviderRateLimiter:
         state = self._states.get(provider_id)
         if state is None:
             return {}
-        now = time.time() if now is None else now
+        now = self._clock() if now is None else now
         return {
             "provider_id": state.provider_id,
             "in_flight": state.in_flight,
