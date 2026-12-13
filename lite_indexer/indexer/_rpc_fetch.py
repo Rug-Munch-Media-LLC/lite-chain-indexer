@@ -13,6 +13,7 @@ from typing import Any  # noqa: F401
 
 from lite_indexer.config import TIMESTAMP_PHASE_DEADLINE_S
 from lite_indexer.indexer._base import IndexerMixinBase
+from lite_indexer.indexer._ts_guard import assert_timestamps_resolved
 from lite_indexer.logging import get_logger
 from lite_indexer.strategies.evm.strategy import EVMChainStrategy
 
@@ -140,6 +141,13 @@ class RpcFetchMixin(IndexerMixinBase):
         For EVM/Tron, timestamps are fetched via RPC.
 
         Skips reorg sentinel values (string markers).
+
+        An event whose block cannot be resolved is left WITHOUT a
+        ``blockTimestamp`` -- it is never given wall-clock time. The cycle
+        validates the batch with :func:`assert_timestamps_resolved` before the
+        insert, so an unresolved block aborts the range (retried next cycle)
+        instead of being persisted with the ingest clock as its timestamp. See
+        ``docs/TIMESTAMP-INVERSION.md`` for the measured damage.
         """
         if not events:
             return events
@@ -158,11 +166,9 @@ class RpcFetchMixin(IndexerMixinBase):
         if not block_numbers:
             return events
 
-        # Never let timestamp enrichment abort or stall the cycle: the
-        # strategies' fetchers are themselves bounded, but this outer
-        # deadline guarantees it regardless of chain type. On failure every
-        # event falls back to "now" below, so the ClickHouse insert still
-        # runs (a slightly-off timestamp beats a stalled sync).
+        # The outer deadline still bounds the phase (a slow provider must
+        # never stall the cycle), but a failure now leaves timestamps missing
+        # rather than filling them with "now" — the caller aborts on the gap.
         try:
             timestamps: dict[int, str] = await asyncio.wait_for(
                 self.fetch_block_timestamps(block_numbers),
@@ -181,8 +187,13 @@ class RpcFetchMixin(IndexerMixinBase):
             bn = event.get("blockNumber")
             if bn and bn in timestamps:
                 event["blockTimestamp"] = timestamps[bn]
-            elif not event.get("blockTimestamp"):
-                event["blockTimestamp"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        # An unresolved block is an ERROR, not a gap to paper over: the caller
+        # must abort the range so it is retried, never persist wall-clock time
+        # (that substitution is the 2026-12-13 inversion — bsc 98.5% of rows,
+        # polygon 27.7%; docs/TIMESTAMP-INVERSION.md). Raised from here so the
+        # cycle body needs no extra branch of its own.
+        assert_timestamps_resolved(self.chain, events)
 
         # Degod-split regression fix: the tail `return events` was dropped
         # when this body moved out of the god-file, so every enriched batch

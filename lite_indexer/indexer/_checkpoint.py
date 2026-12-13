@@ -42,7 +42,20 @@ HARD_ABORT_STATUSES = frozenset(
 )
 # Statuses where earlier slice checkpoints are already durable: stop at the
 # failed slice, keep the checkpoints, never rewind below the last good one.
-SOFT_ABORT_STATUSES = frozenset({"fetch_failed", "ch_write_failed", "dex_write_failed", "writer_incomplete"})
+SOFT_ABORT_STATUSES = frozenset(
+    {
+        "fetch_failed",
+        "ch_write_failed",
+        "dex_write_failed",
+        "writer_incomplete",
+        # A range whose block timestamps did not resolve is NOT persisted: the
+        # enrichment used to substitute wall-clock time and that is what
+        # inverted block_timestamp against block_number on bsc (98.5% of rows)
+        # and polygon (27.7%). Earlier slices keep their checkpoints; this one
+        # is retried next cycle. See docs/TIMESTAMP-INVERSION.md.
+        "timestamp_unresolved",
+    }
+)
 
 
 def slice_size() -> int:

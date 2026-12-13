@@ -204,7 +204,9 @@ async def test_dex_phase_timeout_is_nonfatal_after_transfers():
             strategy.fetch_transfers = AsyncMock(return_value=[])
             strategy.fetch_block_timestamps = AsyncMock(return_value={})
             strategy.fetch_swap_events = AsyncMock(side_effect=TimeoutError())
-            indexer._enrich_timestamps = AsyncMock(side_effect=lambda evs: [dict(e) for e in evs])
+            indexer._enrich_timestamps = AsyncMock(
+                side_effect=lambda evs: [{**e, "blockTimestamp": "2026-12-11T00:00:00Z"} for e in evs]
+            )
             indexer.fetch_block_timestamps = AsyncMock(return_value={})
             monkey_ch = Mock()
             monkey_ch.write_wallet_features = AsyncMock(return_value={})

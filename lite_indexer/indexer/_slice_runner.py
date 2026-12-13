@@ -22,6 +22,7 @@ from lite_indexer.indexer._checkpoint import (
     record_slice_checkpoint,
     slice_size,
 )
+from lite_indexer.indexer._ts_guard import UnresolvedBlockTimestampError
 from lite_indexer.logging import get_logger
 
 logger = get_logger(__name__)
@@ -79,6 +80,21 @@ async def run_slices(
         try:
             async with asyncio.timeout(SYNC_SLICE_TIMEOUT_S):
                 result = await sync_slice(slice_from, slice_to, summary, start_time)
+        except UnresolvedBlockTimestampError as exc:
+            # A block whose header could not be read is never persisted with
+            # wall-clock time (the 2026-12-13 inversion). Abort the slice so
+            # the range is retried next cycle; earlier checkpoints stand.
+            logger.error(
+                "sync_slice_timestamp_unresolved",
+                chain=getattr(indexer, "chain", "?"),
+                missing_blocks=exc.missing,
+                events=exc.total,
+            )
+            result["status"] = "timestamp_unresolved"
+            result["missing_timestamp_blocks"] = exc.missing
+            result["slices_done"] = slices_done
+            result["duration_seconds"] = time.monotonic() - start_time
+            return result
         except TimeoutError:
             # The slice is abandoned, not advanced: fail-closed on the first
             # slice, keep earlier checkpoints on a later one.

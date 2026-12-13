@@ -224,7 +224,9 @@ async def test_state_not_advanced_when_enabled_writer_fails(tmp_path):
     strategy._last_pair_events = [{"blockNumber": 150, "pair_address": "0xpair"}]
     strategy.write_clickhouse = Mock(return_value=1)  # transfer insert succeeds
 
-    indexer._enrich_timestamps = AsyncMock(side_effect=lambda evs: [dict(e) for e in evs])
+    indexer._enrich_timestamps = AsyncMock(
+        side_effect=lambda evs: [{**e, "blockTimestamp": "2026-12-11T00:00:00Z"} for e in evs]
+    )
     # No-network guard: the indexer timestamp helper is the only RPC path the
     # writer-gate cycle can still reach.
     indexer.fetch_block_timestamps = AsyncMock(return_value={})
