@@ -19,6 +19,7 @@ from lite_indexer.config import (
     TIMESTAMP_PHASE_DEADLINE_S,
 )
 from lite_indexer.logging import get_logger
+from lite_indexer.metrics import incr as metrics_incr
 from lite_indexer.rpc.client_ts_fetch import _ts_fetch_batched, _TsState
 
 logger = get_logger(__name__)
@@ -175,4 +176,21 @@ async def fetch_block_timestamps(
     if len(timestamps) < len(block_numbers):
         _ts_interpolate(block_numbers, timestamps, chain)
 
+    # 5. Anchor-miss visibility. A phase that resolves nothing used to be
+    # invisible: the enrichment filled every row with wall-clock time and the
+    # inversion only showed up weeks later as a stale tip (bsc 98.5% of rows,
+    # polygon 27.7% -- docs/TIMESTAMP-INVERSION.md). Missing blocks are now
+    # counted and logged on EVERY call, so a zero-anchor phase is a metric, not
+    # a silent fabrication.
+    missing_count = sum(1 for bn in block_numbers if bn not in timestamps)
+    if missing_count:
+        metrics_incr("timestamp_anchor_missing", missing_count)
+        logger.warning(
+            "timestamp_anchor_miss",
+            chain=chain,
+            blocks=len(block_numbers),
+            missing=missing_count,
+            miss_pct=round(100 * missing_count / len(block_numbers), 2),
+            anchors_requested=len(_ts_sample(missing)) if missing else 0,
+        )
     return timestamps

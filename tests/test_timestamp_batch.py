@@ -7,13 +7,13 @@ Root-cause regression suite (2026-09-14): the sync loop issued one
 Contracts:
 
 * a 500-block range issues a bounded SAMPLE of batched calls (not 500),
-  with batching's per-element fallback disabled
+  with batching's per-element fallback disabled on the FIRST attempt
 * cached block->timestamp results are never re-fetched (immutable)
 * a slow/429-ing provider hits the phase deadline and the phase returns
   instead of blocking the cycle
 * interpolation fills every unresolved block from the anchors
-* ``_enrich_timestamps`` swallows a failing/timing-out fetcher so the
-  cycle still reaches the insert (events always get a blockTimestamp)
+* ``_enrich_timestamps`` leaves events UNTIMESTAMPED on failure — it never
+  invents wall-clock time (the 2026-12-13 bsc/polygon inversion)
 
 Hermetic — no network, no disk.
 """
@@ -97,7 +97,7 @@ async def test_500_block_range_uses_batched_sample_not_per_block() -> None:
     fetched = sum(len(c) for c in client.batch_calls)
     assert fetched <= rc._TS_SAMPLE_MAX_FETCHES
     assert fetched < len(blocks), "must sample, not fetch every block"
-    assert client.fallbacks == [False], "per-element fallback must be OFF for timestamps"
+    assert client.fallbacks == [False], "per-element fallback must be OFF on the first attempt"
     assert len(timestamps) == len(blocks), "interpolation must cover the sampled-away blocks"
 
 
@@ -126,7 +126,13 @@ async def test_slow_provider_hits_deadline_and_does_not_hang() -> None:
     assert timestamps == {}, "no anchors resolved → nothing to interpolate from"
 
 
-async def test_batch_failure_returns_without_fallback_storm() -> None:
+async def test_total_batch_failure_retries_once_then_returns() -> None:
+    """A provider that answers nothing must not storm: 2 attempts, no bisection.
+
+    The 2026-12-13 inversion came from treating this case as "no data" and
+    writing wall-clock time. It is now two bounded attempts (array, then
+    per-element) and zero anchors, which the caller turns into an abort.
+    """
     client = _FakeTsClient(raises=True)
     blocks = set(range(100, 200))
 
@@ -135,9 +141,31 @@ async def test_batch_failure_returns_without_fallback_storm() -> None:
     elapsed = time.monotonic() - started
 
     assert elapsed < 1.0
-    assert len(client.batch_calls) == 1
-    assert client.fallbacks == [False]
-    assert timestamps == {}
+    assert len(client.batch_calls) == 2, "array attempt, then one per-element retry"
+    assert client.fallbacks == [False, True]
+    assert timestamps == {}, "no anchors resolved → the caller must abort, never fabricate"
+
+
+async def test_partial_anchor_failure_is_retried_per_element() -> None:
+    """One un-answerable anchor must not zero its neighbours (the 98%-row bug)."""
+    resolved = set(range(100, 200)) - {150}
+    client = _FakeTsClient(resolved=resolved)
+    blocks = set(range(100, 200))
+
+    timestamps = await fetch_block_timestamps(client, ["https://ts.example"], blocks, chain="bsc")
+
+    assert client.fallbacks[0] is False, "first attempt stays a single batch"
+    assert set(timestamps) == blocks, "every block is covered"
+
+    # The one un-answerable anchor is INTERPOLATED from its real neighbours,
+    # which is legitimate (it is bounded by two real headers). What must never
+    # happen is a wall-clock value: that is what put 2026-12-11 on bsc block
+    # 120030267 whose real time is 2026-09-05.
+    neighbours = sorted(timestamps[bn] for bn in (100, 199))
+    assert neighbours[0] <= timestamps[150] <= neighbours[1], (
+        f"interpolated value {timestamps[150]} must sit inside the real anchor "
+        f"range {neighbours}, not carry wall-clock time"
+    )
 
 
 async def test_interpolation_fills_unfetched_blocks_between_anchors() -> None:
@@ -169,7 +197,15 @@ class _StubIndexer(RpcFetchMixin):
         return await self._fetcher(block_numbers)
 
 
-async def test_enrich_timestamps_survives_fetch_exception(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_enrich_timestamps_never_fabricates_a_timestamp(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed anchor resolution must leave the event UNTIMESTAMPED.
+
+    Regression for the bsc/polygon inversion (docs/TIMESTAMP-INVERSION.md):
+    the enrichment used to write ``datetime.now(UTC)`` here, which is how
+    18,883,882 bsc rows and 106,300,228 polygon rows ended up carrying ingest
+    time instead of block time.
+    """
+
     async def _boom(_blocks):
         raise RuntimeError("all endpoints down")
 
@@ -179,10 +215,10 @@ async def test_enrich_timestamps_survives_fetch_exception(monkeypatch: pytest.Mo
     out = await stub._enrich_timestamps(events)
 
     assert len(out) == 2
-    assert all("blockTimestamp" in e for e in out)
+    assert all("blockTimestamp" not in e for e in out), "must NOT invent wall-clock time"
 
 
-async def test_enrich_timestamps_survives_fetch_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_enrich_timestamps_timeout_leaves_events_unresolved(monkeypatch: pytest.MonkeyPatch) -> None:
     from lite_indexer.indexer import _rpc_fetch
 
     monkeypatch.setattr(_rpc_fetch, "TIMESTAMP_PHASE_DEADLINE_S", 0.05)
@@ -199,4 +235,4 @@ async def test_enrich_timestamps_survives_fetch_timeout(monkeypatch: pytest.Monk
     elapsed = time.monotonic() - started
 
     assert elapsed < 1.0, "enrichment deadline must bound the phase"
-    assert all("blockTimestamp" in e for e in out)
+    assert all("blockTimestamp" not in e for e in out), "a timeout must not fabricate a timestamp"

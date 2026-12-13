@@ -33,6 +33,10 @@ from lite_indexer.indexer._head_pool_start import start_head_pool as start_head_
 from lite_indexer.indexer._phase_guard import PhaseTimeoutError, guarded_phase
 from lite_indexer.indexer._reorg_phase import ReorgPhaseMixin
 from lite_indexer.indexer._slice_runner import run_slices
+from lite_indexer.indexer._ts_guard import (
+    UnresolvedBlockTimestampError,
+    assert_timestamps_resolved,
+)
 from lite_indexer.indexer._writers import (
     flush_solana_launch_bundles,
     flush_tron_launch,
@@ -461,6 +465,29 @@ class SyncLoopMixin(ReorgPhaseMixin, IndexerMixinBase):
             events = await self._enrich_timestamps(events)
         if dex_events and not self._check_reorg(dex_events):
             dex_events = await self._enrich_timestamps(dex_events)
+
+        # 5d. Unresolved-timestamp gate: a block whose header could not be
+        # read must ABORT the range, never be persisted with wall-clock time.
+        # Before 2026-12-13 the enrichment silently substituted "now" and this
+        # is what inverted block_timestamp against block_number on bsc (98.5%
+        # of rows) and polygon (27.7%) -- see docs/TIMESTAMP-INVERSION.md.
+        # State is saved only after a successful insert, so aborting here
+        # leaves the range to be retried on the next cycle.
+        try:
+            assert_timestamps_resolved(self.chain, events)
+        except UnresolvedBlockTimestampError as exc:
+            logger.error(
+                "sync_aborted_unresolved_timestamp",
+                chain=self.chain,
+                from_block=from_block,
+                to_block=to_block,
+                missing_blocks=exc.missing,
+                events=len(events),
+            )
+            summary["status"] = "timestamp_unresolved"
+            summary["missing_timestamp_blocks"] = exc.missing
+            summary["duration_seconds"] = time.monotonic() - start_time
+            return summary
 
         # 5a. Plugin dispatch (EVM, best-effort) — after timestamp enrichment,
         # failures contained per plugin.
