@@ -13,6 +13,7 @@ from typing import Any  # noqa: F401
 
 from lite_indexer.config import TIMESTAMP_PHASE_DEADLINE_S
 from lite_indexer.indexer._base import IndexerMixinBase
+from lite_indexer.indexer._ts_guard import assert_timestamps_resolved
 from lite_indexer.logging import get_logger
 from lite_indexer.strategies.evm.strategy import EVMChainStrategy
 
@@ -186,6 +187,13 @@ class RpcFetchMixin(IndexerMixinBase):
             bn = event.get("blockNumber")
             if bn and bn in timestamps:
                 event["blockTimestamp"] = timestamps[bn]
+
+        # An unresolved block is an ERROR, not a gap to paper over: the caller
+        # must abort the range so it is retried, never persist wall-clock time
+        # (that substitution is the 2026-12-13 inversion — bsc 98.5% of rows,
+        # polygon 27.7%; docs/TIMESTAMP-INVERSION.md). Raised from here so the
+        # cycle body needs no extra branch of its own.
+        assert_timestamps_resolved(self.chain, events)
 
         # Degod-split regression fix: the tail `return events` was dropped
         # when this body moved out of the god-file, so every enriched batch

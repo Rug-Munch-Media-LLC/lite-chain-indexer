@@ -78,6 +78,30 @@ async def _ts_absorb(
     return resolved
 
 
+async def _ts_attempt(
+    client: Any,
+    endpoint: str,
+    blocks: list[int],
+    state: _TsState,
+    *,
+    fallback: bool,
+) -> bool:
+    """One ``call_batch`` attempt; returns whether the endpoint ANSWERED.
+
+    "Answered" means at least one slot came back as a result. A provider that
+    rejects the whole request (429, array-not-supported, circuit open) answered
+    nothing, and bisecting that would be a per-block call storm — the exact
+    failure the phase deadline exists to prevent.
+    """
+    calls = [("eth_getBlockByNumber", [hex(bn), False]) for bn in blocks]
+    responses: list[dict[str, Any] | None] = []
+    with contextlib.suppress(Exception):
+        responses = await client.call_batch(endpoint, calls, fallback=fallback)
+    answered = any(isinstance(r, dict) and "result" in r for r in responses)
+    await _ts_absorb(state, blocks, responses)
+    return answered
+
+
 async def _ts_fetch_chunk(
     client: Any,
     endpoint: str,
@@ -88,70 +112,95 @@ async def _ts_fetch_chunk(
 ) -> None:
     """Resolve one anchor list, degrading instead of zeroing.
 
-    Order of attempts, cheapest first:
+    1. ONE ``call_batch`` with ``fallback=False`` (the client splits internally
+       by ``RPC_BATCH_MAX``, so a failed sub-chunk only zeroes its own slots).
+    2. Retry only the UNRESOLVED subset with ``fallback=True``.
+    3. Bisect what is outstanding — but only if the endpoint proved it answers,
+       so a total refusal never becomes a per-block call storm.
 
-    1. ONE ``call_batch`` with ``fallback=False``. The client already splits
-       internally by ``RPC_BATCH_MAX``, so a failed sub-chunk only zeroes its
-       own slots — never the whole list.
-    2. Retry only the UNRESOLVED subset with ``fallback=True`` so the client
-       re-issues those elements individually.
-    3. If the provider answered (some slots came back) but a few elements
-       still failed, bisect that subset so one un-answerable block cannot
-       take its neighbours down. A provider that answered NOTHING at all is
-       not bisected: that would be a per-block call storm, and the phase
-       deadline exists for exactly that case.
+    The zero-anchor outcome must never be filled with wall-clock time (the
+    2026-12-13 inversion, ``docs/TIMESTAMP-INVERSION.md``).
     """
     if not fetch_list:
         return
 
-    calls = [("eth_getBlockByNumber", [hex(bn), False]) for bn in fetch_list]
-    responses: list[dict[str, Any] | None] = []
-    answered = False
-    with contextlib.suppress(Exception):
-        responses = await client.call_batch(endpoint, calls, fallback=False)
-        answered = True
-    resolved = await _ts_absorb(state, fetch_list, responses)
-    if resolved >= len(fetch_list):
+    answered = await _ts_attempt(client, endpoint, fetch_list, state, fallback=False)
+    if len(state.timestamps) >= len(fetch_list):
         return
 
-    metrics_incr("timestamp_anchor_chunk_unresolved")
-    logger.warning(
-        "timestamp_anchor_chunk_unresolved",
-        chain=state.chain,
-        anchors=len(fetch_list),
-        unresolved=len(fetch_list) - resolved,
-        retry="per_element",
-    )
-
-    # 2. Per-element retry of only what is still missing.
-    retry_list = [bn for bn in fetch_list if bn not in state.timestamps]
-    retry: list[dict[str, Any] | None] = []
-    with contextlib.suppress(Exception):
-        retry = await client.call_batch(
-            endpoint,
-            [("eth_getBlockByNumber", [hex(bn), False]) for bn in retry_list],
-            fallback=True,
-        )
-        answered = True
-    await _ts_absorb(state, retry_list, retry)
-    outstanding = [bn for bn in retry_list if bn not in state.timestamps]
+    outstanding = await _ts_retry_unresolved(client, endpoint, fetch_list, state, answered)
     if not outstanding:
         return
+    if not answered:
+        # The provider answered NOTHING on either attempt: bisecting this is a
+        # per-block call storm, not a retry. Leave it unresolved so the caller
+        # aborts the range.
+        _ts_drop(state, outstanding, "endpoint_answered_nothing")
+        return
+    await _ts_split_or_drop(client, endpoint, outstanding, state, depth)
 
-    metrics_incr("timestamp_anchor_chunk_failed")
-    # 3. Bisect only when the endpoint proved it answers, and never deeper
-    # than log2(_TS_SAMPLE_MAX_FETCHES) levels.
-    if not answered or depth >= _MAX_SPLIT_DEPTH or len(outstanding) <= 1:
-        logger.warning(
-            "timestamp_anchor_dropped",
-            chain=state.chain,
-            blocks=outstanding[:20],
-            count=len(outstanding),
-        )
+
+async def _ts_retry_unresolved(
+    client: Any,
+    endpoint: str,
+    fetch_list: list[int],
+    state: _TsState,
+    answered: bool,
+) -> list[int]:
+    """Per-element retry of the unresolved subset; returns what is still missing.
+
+    Reports ``timestamp_anchor_chunk_unresolved`` so a partially-failing batch
+    is visible as a metric rather than a silent quality drop.
+    """
+    retry_list = [bn for bn in fetch_list if bn not in state.timestamps]
+    _ts_note_partial(state, len(fetch_list), len(retry_list))
+    await _ts_attempt(client, endpoint, retry_list, state, fallback=True)
+    outstanding = [bn for bn in retry_list if bn not in state.timestamps]
+    if outstanding and not answered:
+        metrics_incr("timestamp_anchor_chunk_failed")
+    return outstanding
+
+
+async def _ts_split_or_drop(
+    client: Any,
+    endpoint: str,
+    outstanding: list[int],
+    state: _TsState,
+    depth: int,
+) -> None:
+    """Bisect what still will not resolve, or log it as dropped at the floor."""
+    if depth >= _MAX_SPLIT_DEPTH or len(outstanding) <= 1:
+        _ts_drop(state, outstanding, "bisect_floor")
         return
     mid = len(outstanding) // 2
     await _ts_fetch_chunk(client, endpoint, outstanding[:mid], state, depth=depth + 1)
     await _ts_fetch_chunk(client, endpoint, outstanding[mid:], state, depth=depth + 1)
+
+
+def _ts_note_partial(state: _TsState, anchors: int, unresolved: int) -> None:
+    """Report a partially-failing batch (visible as a metric, not silent)."""
+    if not unresolved:
+        return
+    metrics_incr("timestamp_anchor_chunk_unresolved")
+    logger.warning(
+        "timestamp_anchor_chunk_unresolved",
+        chain=state.chain,
+        anchors=anchors,
+        unresolved=unresolved,
+        retry="per_element",
+    )
+
+
+def _ts_drop(state: _TsState, outstanding: list[int], reason: str) -> None:
+    """Log blocks that will not resolve; the caller aborts on them."""
+    metrics_incr("timestamp_anchor_chunk_failed")
+    logger.warning(
+        "timestamp_anchor_dropped",
+        chain=state.chain,
+        blocks=outstanding[:20],
+        count=len(outstanding),
+        reason=reason,
+    )
 
 
 async def _ts_fetch_batched(
@@ -165,8 +214,8 @@ async def _ts_fetch_batched(
     The whole sampled anchor list is handed to :func:`_ts_fetch_chunk` in one
     go: ``call_batch`` splits it internally by ``RPC_BATCH_MAX`` and keeps the
     per-element fallback OFF for the first attempt, so a healthy batch costs
-    the minimum number of POSTs while a failure is escalated rather than
-    silently zeroing every anchor (the 2026-12-13 inversion).
+    the minimum number of POSTs while a failure escalates instead of silently
+    zeroing every anchor (the 2026-12-13 inversion).
     """
     if not callable(getattr(client, "call_batch", None)):
         await _ts_fetch_individual(client, endpoint, fetch_list, state)

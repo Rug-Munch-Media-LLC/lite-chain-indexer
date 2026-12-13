@@ -66,17 +66,20 @@ def missing_timestamp_blocks(events: list[dict[str, Any]]) -> list[int]:
     """
     missing: set[int] = set()
     for event in events:
-        if not isinstance(event, dict):
-            continue
-        if not event.get("blockTimestamp"):
-            block = event.get("blockNumber")
-            if block is None:
-                continue
-            try:
-                missing.add(int(block))
-            except (TypeError, ValueError):
-                continue
+        block = _unresolved_block(event)
+        if block is not None:
+            missing.add(block)
     return sorted(missing)
+
+
+def _unresolved_block(event: Any) -> int | None:
+    """The block number of one event when it still needs a timestamp."""
+    if not isinstance(event, dict) or event.get("blockTimestamp"):
+        return None
+    try:
+        return int(event["blockNumber"])
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def assert_timestamps_resolved(chain: str, events: list[dict[str, Any]]) -> None:

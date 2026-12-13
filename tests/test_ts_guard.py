@@ -41,9 +41,11 @@ def test_failed_anchor_resolution_raises_instead_of_writing_now() -> None:
     with pytest.raises(UnresolvedBlockTimestampError) as excinfo:
         assert_timestamps_resolved("bsc", events)
 
-    assert excinfo.value.chain == "bsc"
-    assert excinfo.value.blocks == [120030267, 120030268]
-    assert excinfo.value.missing == 2
+    assert (excinfo.value.chain, excinfo.value.blocks, excinfo.value.missing) == (
+        "bsc",
+        [120030267, 120030268],
+        2,
+    )
     assert "refusing to write wall-clock time" in str(excinfo.value)
 
 

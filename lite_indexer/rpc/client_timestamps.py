@@ -128,8 +128,23 @@ async def fetch_block_timestamps(
         return {}
 
     budget = TIMESTAMP_PHASE_DEADLINE_S if deadline_s is None else deadline_s
+    timestamps, missing = _ts_partition_cached(chain, block_numbers)
 
-    # 1. Cache first: only fetch what is not already known (immutable).
+    if missing:
+        await _ts_resolve_missing(client, endpoints, missing, (chain, bloom_cache, timestamps), budget)
+
+    # 4. Interpolate unresolved blocks between the known anchors (real
+    # timestamps) and extrapolate outside the anchor range with the chain's
+    # average block time.
+    if len(timestamps) < len(block_numbers):
+        _ts_interpolate(block_numbers, timestamps, chain)
+
+    _ts_report_misses(chain, block_numbers, timestamps)
+    return timestamps
+
+
+def _ts_partition_cached(chain: str, block_numbers: set[int]) -> tuple[dict[int, str], list[int]]:
+    """Split the requested blocks into cache hits and misses."""
     timestamps: dict[int, str] = {}
     missing: list[int] = []
     for bn in sorted(block_numbers):
@@ -138,59 +153,66 @@ async def fetch_block_timestamps(
             timestamps[bn] = cached
         else:
             missing.append(bn)
+    return timestamps, missing
 
-    if missing:
-        # 2. Bounded fetch: sample anchors for large sets (interpolate the
-        # rest) and collapse the anchors into JSON-RPC batches.
-        fetch_list = _ts_sample(missing)
-        endpoint = _facade.get_best_endpoint(endpoints)
-        state = _TsState(chain=chain, bloom_cache=bloom_cache, timestamps=timestamps)
 
-        # 3. Hard deadline. wait_for cancels the fetch (including any
-        # in-flight throttle/budget sleep) so the phase can never outlive
-        # the cycle.
-        try:
-            await asyncio.wait_for(
-                _ts_fetch_batched(client, endpoint, fetch_list, state),
-                timeout=max(0.0, budget),
-            )
-        except TimeoutError:
-            logger.warning(
-                "timestamp_phase_deadline",
-                chain=chain,
-                blocks=len(missing),
-                anchors=len(fetch_list),
-                deadline_s=round(budget, 2),
-            )
-        except Exception as exc:  # noqa: BLE001 — enrichment must never abort the cycle
-            logger.warning(
-                "timestamp_phase_failed",
-                chain=chain,
-                blocks=len(missing),
-                error=str(exc)[:120],
-            )
+async def _ts_resolve_missing(
+    client: Any,
+    endpoints: list[str],
+    missing: list[int],
+    ctx: tuple[str, Any, dict[int, str]],
+    budget: float,
+) -> None:
+    """Bounded, deadline-capped anchor fetch for the cache misses.
 
-    # 4. Interpolate unresolved blocks between the known anchors (real
-    # timestamps) and extrapolate outside the anchor range with the chain's
-    # average block time.
-    if len(timestamps) < len(block_numbers):
-        _ts_interpolate(block_numbers, timestamps, chain)
+    Mutates the ``timestamps`` dict carried in ``ctx`` with whatever resolved.
+    A timeout or a total provider failure leaves the gap in place — it is NEVER
+    filled with wall-clock time; the sync-cycle guard aborts the range instead.
 
-    # 5. Anchor-miss visibility. A phase that resolves nothing used to be
-    # invisible: the enrichment filled every row with wall-clock time and the
-    # inversion only showed up weeks later as a stale tip (bsc 98.5% of rows,
-    # polygon 27.7% -- docs/TIMESTAMP-INVERSION.md). Missing blocks are now
-    # counted and logged on EVERY call, so a zero-anchor phase is a metric, not
-    # a silent fabrication.
-    missing_count = sum(1 for bn in block_numbers if bn not in timestamps)
-    if missing_count:
-        metrics_incr("timestamp_anchor_missing", missing_count)
-        logger.warning(
-            "timestamp_anchor_miss",
-            chain=chain,
-            blocks=len(block_numbers),
-            missing=missing_count,
-            miss_pct=round(100 * missing_count / len(block_numbers), 2),
-            anchors_requested=len(_ts_sample(missing)) if missing else 0,
+    Args:
+        client: RpcClient (or a test double exposing ``call_batch``).
+        endpoints: Candidate endpoints for this chain.
+        missing: Block numbers with no cached timestamp.
+        ctx: ``(chain, bloom_cache, timestamps)``. Bundled to stay under the
+            module's parameter ceiling.
+        budget: Deadline in seconds for the whole RPC portion.
+    """
+    chain, bloom_cache, timestamps = ctx
+    fetch_list = _ts_sample(missing)
+    endpoint = _facade.get_best_endpoint(endpoints)
+    state = _TsState(chain=chain, bloom_cache=bloom_cache, timestamps=timestamps)
+    try:
+        await asyncio.wait_for(
+            _ts_fetch_batched(client, endpoint, fetch_list, state),
+            timeout=max(0.0, budget),
         )
-    return timestamps
+    except TimeoutError:
+        logger.warning(
+            "timestamp_phase_deadline",
+            chain=chain,
+            blocks=len(missing),
+            anchors=len(fetch_list),
+            deadline_s=round(budget, 2),
+        )
+    except Exception as exc:  # noqa: BLE001 — surfaced by the sync-cycle guard
+        logger.warning(
+            "timestamp_phase_failed",
+            chain=chain,
+            blocks=len(missing),
+            error=str(exc)[:120],
+        )
+
+
+def _ts_report_misses(chain: str, block_numbers: set[int], timestamps: dict[int, str]) -> None:
+    """Count and log the blocks that still have no real timestamp."""
+    missing_count = sum(1 for bn in block_numbers if bn not in timestamps)
+    if not missing_count:
+        return
+    metrics_incr("timestamp_anchor_missing", missing_count)
+    logger.warning(
+        "timestamp_anchor_miss",
+        chain=chain,
+        blocks=len(block_numbers),
+        missing=missing_count,
+        miss_pct=round(100 * missing_count / len(block_numbers), 2),
+    )
