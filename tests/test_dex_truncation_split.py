@@ -51,11 +51,6 @@ TO_BLOCK = 99_096_664
 CAP_BLOCKS = 4
 
 
-def _topic_page(events: list[dict[str, Any]], cap_block: int | None = None) -> Any:
-    """A fake page outcome in the shape the splitter consumes."""
-    return ("truncated", None, cap_block) if events == [] else ("ok", events, None)
-
-
 def _event(block: int, log_index: int = 0) -> dict[str, Any]:
     return {"blockNumber": block, "logIndex": log_index, "transactionHash": f"0x{block:064x}"}
 
@@ -213,7 +208,8 @@ def _leg_context() -> Any:
 class _StubClient:
     """An httpx-shaped client whose posts never leave the process."""
 
-    async def post(self, url: str, json: dict[str, Any], timeout: Any) -> Any:
+    async def post(self, url: str, json: dict[str, Any], **_: Any) -> Any:
+        """Accept the real call shape (json=, timeout=) and ignore the options."""
         return _OkResponse()
 
 
