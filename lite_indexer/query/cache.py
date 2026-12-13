@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 from lite_indexer.config import (
@@ -61,6 +62,9 @@ class QueryCache:
             FIFO eviction pass (default 2048).
         negative_ttl: Lifetime in seconds for ``set_negative`` entries
             (default 300).
+        clock: Monotonic clock seam (tests inject a fake); defaults to
+            :func:`time.monotonic`. Same seam as
+            ``lite_indexer.cli._slot_rotation``.
 
     Attributes:
         hits: Number of cache hits (diagnostics).
@@ -73,9 +77,11 @@ class QueryCache:
         max_entries: int = ON_DEMAND_RPC_CACHE_MAX_ENTRIES,
         *,
         negative_ttl: float = NEGATIVE_RESULT_TTL,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         self._ttl = float(ttl)
         self._negative_ttl = float(negative_ttl)
+        self._clock = clock or time.monotonic
         self._max_entries = int(max_entries)
         # value = (expires_at, payload); expires_at None → never expires.
         self._data: dict[CacheKey, tuple[float | None, Any]] = {}
@@ -96,7 +102,7 @@ class QueryCache:
                 self.misses += 1
                 return None
             expires_at, value = entry
-            if expires_at is not None and time.monotonic() >= expires_at:
+            if expires_at is not None and self._clock() >= expires_at:
                 self._data.pop(key, None)
                 self.misses += 1
                 return None
@@ -112,7 +118,7 @@ class QueryCache:
         and :meth:`set_negative` for not-found/pending results (negative
         TTL).
         """
-        expires_at = time.monotonic() + (self._ttl if ttl is None else float(ttl))
+        expires_at = self._clock() + (self._ttl if ttl is None else float(ttl))
         with self._lock:
             if len(self._data) >= self._max_entries:
                 self._evict_locked()
@@ -141,7 +147,7 @@ class QueryCache:
 
     def _evict_locked(self) -> None:
         """Drop expired entries; if still over budget, drop oldest by expiry."""
-        now = time.monotonic()
+        now = self._clock()
         expired = [k for k, (exp, _) in self._data.items() if exp is not None and now >= exp]
         for k in expired:
             self._data.pop(k, None)
