@@ -96,8 +96,9 @@ def test_message_is_truncated_for_a_wide_gap() -> None:
 async def test_sync_loop_aborts_range_when_timestamp_unresolved() -> None:
     """End-to-end gate: unresolved timestamps stop the range before the insert.
 
-    The range is NOT written and NOT checkpointed, so the next cycle retries it
-    — the alternative (write now(), advance state) is exactly the 98.5%-of-bsc
+    Since PR #52 the abort is raised from the enrichment seam itself, so the
+    range is NOT written and NOT checkpointed and the next cycle retries it —
+    the alternative (write now(), advance state) is exactly the 98.5%-of-bsc
     corruption this lane exists to close.
     """
 
@@ -118,8 +119,10 @@ async def test_sync_loop_aborts_range_when_timestamp_unresolved() -> None:
     host = _Host()
     events = [{"blockNumber": 120030267, "txHash": "0xabc"}]
 
-    enriched = await host._enrich_timestamps(events)
+    with pytest.raises(UnresolvedBlockTimestampError) as excinfo:
+        await host._enrich_timestamps(events)
 
-    assert "blockTimestamp" not in enriched[0], "enrichment must not fabricate"
-    with pytest.raises(UnresolvedBlockTimestampError):
-        assert_timestamps_resolved(host.chain, enriched)
+    assert excinfo.value.chain == "bsc"
+    assert excinfo.value.blocks == [120030267]
+    assert host.written == [], "an unresolved range must not reach the insert"
+    assert "blockTimestamp" not in events[0], "enrichment must not fabricate"
