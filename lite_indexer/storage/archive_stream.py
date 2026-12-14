@@ -218,6 +218,13 @@ def _run_chunk(
     return part
 
 
+def _discard_stage(dump: Path, out_dir: Path) -> None:
+    """Remove the staging dump and its split dir — only once every unit is sealed."""
+    with contextlib.suppress(OSError):
+        dump.unlink()
+    shutil.rmtree(out_dir, ignore_errors=True)
+
+
 def export_stream(
     spec: TableSpec, expected: dict[tuple[str, str], int], cutoff_day: str, reuse: bool = True
 ) -> dict[str, Any]:
@@ -225,8 +232,12 @@ def export_stream(
 
     The previous form split every day before uploading anything, so the 208 GiB
     dump and every split part had to coexist (416 GiB on a disk with 249 GiB
-    free). Per-chunk staging bounds the extra space to one week (~25 GiB) and
-    the dump is removed after a fully successful pass.
+    free). Per-chunk staging bounds the extra space to one week (~25 GiB).
+
+    The dump and the split dir are removed in a ``finally`` ONLY when every unit
+    was verified and sealed, because reuse after a kill is the resume mechanism:
+    a failed or interrupted pass keeps its dump so the next run skips the scan
+    (a 196 GiB staging file was left behind forever when nothing owned it).
     """
     dump = ensure_dump(spec, cutoff_day, reuse)
     days = sorted({day for _, day in expected})
@@ -242,13 +253,20 @@ def export_stream(
         "failed": [],
         "ok": [],
     }
-    for start in range(0, len(days), CHUNK_DAYS):
-        part = _run_chunk(dump, out_dir, days[start : start + CHUNK_DAYS], expected, spec)
-        for key in ("units", "rows", "bytes", "late"):
-            summary[key] += part[key]
-        summary["failed"].extend(part["failed"])
-        summary["ok"].extend(part["ok"])
-    if not summary["failed"]:
-        with contextlib.suppress(OSError):
-            dump.unlink()
+    chunks = [days[i : i + CHUNK_DAYS] for i in range(0, len(days), CHUNK_DAYS)]
+    done = 0
+    try:
+        for chunk in chunks:
+            part = _run_chunk(dump, out_dir, chunk, expected, spec)
+            for key in ("units", "rows", "bytes", "late"):
+                summary[key] += part[key]
+            summary["failed"].extend(part["failed"])
+            summary["ok"].extend(part["ok"])
+            done += 1
+    finally:
+        # Verified-complete only. A raised error stops `done` short and a short/failed
+        # unit keeps the dump: reuse after a kill IS the resume mechanism, so deleting
+        # on failure would turn a 21-minute scan into a full re-scan of the table.
+        if done == len(chunks) and not summary["failed"]:
+            _discard_stage(dump, out_dir)
     return summary
