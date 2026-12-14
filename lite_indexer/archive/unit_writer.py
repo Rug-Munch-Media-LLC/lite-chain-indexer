@@ -192,7 +192,20 @@ def _write_parquet(rows: Iterable[Mapping[str, Any]], part: Path) -> None:
             for row in rows:
                 fh.write(json.dumps(row, default=str))
                 fh.write("\n")
-        sql = f"COPY (SELECT * FROM read_json_auto('{nd}')) TO '{part}' (FORMAT parquet, COMPRESSION zstd)"
+        # BOUND DUCKDB. It defaults to ~80% of host RAM (measured 9.5 GiB here) and a
+        # single COPY needs far less. Two concurrent units exhausted the cgroup and the
+        # kernel OOM-killed a 64-day sweep at 5.1 GiB RSS — measured 2026-11-21 after
+        # 5 days. The cap already exists: lakes.registry.duckdb_settings() defines
+        # LAKE_DUCKDB_MEMORY_LIMIT (2GB) / LAKE_DUCKDB_THREADS (4) as the canonical
+        # bounded settings "every lake read must apply". The writer never applied them.
+        from lite_indexer.lakes.registry import duckdb_settings
+        
+        _settings = " ".join(f"{stmt};" for stmt in duckdb_settings())
+        sql = (
+            f"{_settings} "
+            f"COPY (SELECT * FROM read_json_auto('{nd}')) "
+            f"TO '{part}' (FORMAT parquet, COMPRESSION zstd)"
+        )
         proc = subprocess.run([DUCKDB, "-c", sql], capture_output=True, text=True, check=False)
         if proc.returncode != 0:
             raise WriteError("parquet_write_failed", detail=proc.stderr[-300:])
