@@ -226,6 +226,80 @@ def find_missing_ranges(
     return [(lo, min(max_block, hi + stride - 1)) for lo, hi in ranges]
 
 
+def find_window_gap(
+    ch_client: Any,
+    chain: str,
+    chain_type: str = "evm",
+    *,
+    days: int = 90,
+) -> tuple[int, int] | None:
+    """Detect the gap BETWEEN the 90-day window start and the earliest row we hold.
+
+    Why this exists separately from :func:`find_missing_ranges`:
+        ``find_missing_ranges`` samples every ``stride``-th block BETWEEN
+        ``min_block`` and ``max_block``. It therefore cannot see a past that is
+        missing entirely. ethereum held 26,259,175 .. 26,265,578 (1,074 blocks)
+        against a 90-day target of ~648,000; every sampled block inside that tiny
+        span was present, so the function returned ``[]`` and ``--recover
+        --backfill`` reported ``ok: true`` on a chain missing 99.8% of its window.
+
+    This function compares the earliest block we hold against the block that
+    corresponds to ``now - days``, and returns the missing span when the window
+    is not covered.
+
+    Args:
+        ch_client: ClickHouse client (anything with ``execute``).
+        chain: Chain name.
+        chain_type: ``"evm"`` / ``"solana"`` / ``"tron"``.
+        days: Window length in days.
+
+    Returns:
+        ``(expected_start, earliest_held - 1)`` when a gap exists, else ``None``.
+    """
+    from lite_indexer.config import CHAIN_BLOCK_TIMES, DEFAULT_BLOCK_TIME
+
+    block_time = CHAIN_BLOCK_TIMES.get(chain, DEFAULT_BLOCK_TIME)
+    stats = query_chain_stats(ch_client, chain, chain_type)
+    if not stats.get("ok"):
+        return None
+    max_block = stats.get("max_block")
+    min_block = stats.get("min_block")
+    if max_block is None:
+        return None
+
+    # The block that corresponds to the start of the window. A 90-day window at
+    # `block_time` seconds/block is this many blocks wide.
+    window_blocks = int(days * 86400 / block_time)
+    expected_start = max_block - window_blocks
+
+    # Nothing at all, or the window is entirely older than what we hold: both are
+    # a gap when we hold less than the window width.
+    if min_block is None or min_block > expected_start:
+        return (expected_start, (min_block or max_block) - 1)
+    return None
+
+
+def _merge_window_gap(
+    missing: list[tuple[int, int]],
+    window_gap: tuple[int, int] | None,
+    result: dict[str, Any],
+) -> list[tuple[int, int]]:
+    """Merge the 90-day window gap into ``missing`` and record it on ``result``.
+
+    2026-11-23: find_missing_ranges only looks BETWEEN min_block and max_block,
+    so it is blind to a past that is missing entirely -- ethereum held 1,074
+    blocks where 648,000 were needed and the scan returned []. find_window_gap
+    compares against (tip - days/block_time) and reports the missing prefix.
+    """
+    if window_gap is None:
+        return missing
+    lo, hi = window_gap
+    result["window_gap"] = [lo, hi]
+    if not missing or lo < missing[0][0]:
+        return [window_gap, *missing]
+    return missing
+
+
 def recover_chain_state(
     ch_client: Any,
     chain: str,
@@ -295,6 +369,14 @@ def recover_chain_state(
         result["recovered_to"] = ch_max
 
         missing = find_missing_ranges(ch_client, chain, chain_type)
+        result["missing_ranges"] = missing
+
+        # 2026-11-23: also check the 90-day WINDOW. find_missing_ranges only
+        # looks between min_block and max_block, so it is blind to a past that
+        # is missing entirely -- ethereum held 1,074 blocks where 648,000 were
+        # needed and the scan returned []. find_window_gap compares against
+        # (tip - days/block_time) and reports the missing prefix.
+        missing = _merge_window_gap(missing, find_window_gap(ch_client, chain, chain_type), result)
         result["missing_ranges"] = missing
 
         if backfill and missing:

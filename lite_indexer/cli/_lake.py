@@ -130,7 +130,17 @@ def _add_fill_solana_parser(sub: SubParsers) -> None:
     )
     fill.add_argument("--from-date", required=True, help="Inclusive start date YYYY-MM-DD")
     fill.add_argument("--to-date", required=True, help="Inclusive end date YYYY-MM-DD")
-    fill.add_argument("--max-rows", type=int, default=200_000, help="Hard stop across the run (default: 200000)")
+    fill.add_argument(
+        "--max-rows",
+        type=int,
+        default=0,
+        help=(
+            "Hard stop across the run. 0 = no cap (default). "
+            "2026-11-23: this defaulted to 200000, which silently truncated every "
+            "fill to ~6%% of a day and still exited 0. A cap now raises "
+            "BackfillTruncatedError and exits 4."
+        ),
+    )
     fill.add_argument("--batch-rows", type=int, default=5000, help="Rows per write batch (default: 5000)")
     fill.add_argument("--mint", action="append", default=[], help="Optional mint filter (repeatable)")
     fill.add_argument(

@@ -52,6 +52,19 @@ CHAIN_BLOCK_TIMES: dict[str, float] = {
     "celo": 5.0,
     "solana": 0.4,
     "tron": 3.0,
+    # 2026-11-23: these five were MISSING here, so the backfill path fell
+    # through to DEFAULT_BLOCK_TIME = 12.0 and computed a 90-day window that was
+    # wrong by up to 48x (metis: 12.0 assumed vs 5.0 real -> 2.4x too many
+    # blocks; hyperliquid: 12.0 vs ~1.31 -> 9x too many). A duplicate of this
+    # table also lived in lite_indexer/health.py as a private _CHAIN_BLOCK_TIMES
+    # with 21 entries -- two sources of truth that had already drifted apart.
+    # health.py now imports this one. Every SUPPORTED_CHAIN must appear here;
+    # scripts/check_block_times_cover_chains.py fails the build if one does not.
+    "blast": 2.0,
+    "fraxtal": 2.0,
+    "metis": 5.0,
+    "hyperliquid": 1.31,
+    "robinhood": 0.25,
 }
 
 # ── Known DEX Factory Addresses ───────────────────────────────────────

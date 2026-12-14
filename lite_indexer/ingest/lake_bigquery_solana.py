@@ -48,7 +48,9 @@ class SolanaBigQueryFillRequest:
     tables: tuple[str, ...] = ("token_transfers",)
     dry_run: bool = False
     batch_rows: int = 5000
-    max_rows: int = 200_000
+    #: 0 = no cap. Was 200_000, which truncated every fill to ~6% of a day and
+    #: still reported success (the 200k-stub-day bug).
+    max_rows: int = 0
     mints: tuple[str, ...] = ()
     force: bool = False
     # Scan-budget guard: a day-partition read scans the whole partition
@@ -64,6 +66,15 @@ class SolanaBigQueryFillRequest:
     max_pages_per_day: int = 1
 
 
+class BackfillTruncatedError(RuntimeError):
+    """Raised when a fill stopped because it hit ``max_rows``.
+
+    Distinct from a plain error so the CLI can say TRUNCATED and exit non-zero.
+    Before this existed the fill logged a warning and returned normally, which is
+    how every day ended up as a ~200k-row stub while the run reported success.
+    """
+
+
 @dataclass
 class _FillCtx:
     """Per-run context: source, writers, request (keeps arities small)."""
@@ -74,6 +85,9 @@ class _FillCtx:
     req: SolanaBigQueryFillRequest
     since_dt: Any = None
     until_dt: Any = None
+    #: Set when the run stopped because it hit ``max_rows``. The caller turns
+    #: this into a non-zero exit so a truncation can never look like success.
+    truncated_at: str | None = None
 
 
 def _read_pages(ctx: _FillCtx, table: str, day: str, *, sink: Any | None) -> int:
@@ -121,14 +135,8 @@ def _read_pages(ctx: _FillCtx, table: str, day: str, *, sink: Any | None) -> int
     return total
 
 
-def backfill_solana_from_bigquery(
-    req: SolanaBigQueryFillRequest,
-    *,
-    source: BigQuerySource | None = None,
-    ch_writer: Any | None = None,
-) -> dict[str, int]:
-    """Fill ``req`` from BigLake into ClickHouse; returns ``{key: rows}``."""
-
+def _validate_fill(req: SolanaBigQueryFillRequest) -> None:
+    """Reject a request that would overrun the scan budget or name a bad table."""
     est_gib = _estimated_scan_gib(len(req.dates), len(req.tables))
     if est_gib > req.max_scan_gib and not req.force_budget:
         raise ValueError(
@@ -136,10 +144,38 @@ def backfill_solana_from_bigquery(
             f"(a day-partition read scans the whole partition; free quota = 1 TiB/month). "
             f"Lower the date range, or pass --force-budget to override."
         )
-
     bad = [t for t in req.tables if t not in FILLABLE_TABLES]
     if bad:
         raise ValueError(f"unsupported solana fill table(s): {bad} (fillable: {FILLABLE_TABLES})")
+
+
+def _write_one(ctx: _FillCtx, day: str, table: str, req: SolanaBigQueryFillRequest) -> int:
+    """Write one (day, table), or 0 when the day is empty. Raises on a hard error."""
+    try:
+        return _read_pages(ctx, table, day, sink=None) if req.dry_run else _guarded_write(ctx, table, day)
+    except ClickHouseUnavailable:
+        logger.error("bigquery_fill_aborted_clickhouse_unavailable", date=day, table=table)
+        raise
+    except BigQueryQuotaError:
+        logger.error("bigquery_fill_aborted_quota", date=day, table=table)
+        raise
+    except Exception as exc:  # noqa: BLE001 - one bad date must not abort the run
+        logger.warning("bigquery_fill_partition_failed", date=day, table=table, error=str(exc)[:120])
+        return 0
+
+
+def backfill_solana_from_bigquery(
+    req: SolanaBigQueryFillRequest,
+    *,
+    source: BigQuerySource | None = None,
+    ch_writer: Any | None = None,
+) -> dict[str, int]:
+    """Fill ``req`` from BigLake into ClickHouse; returns ``{key: rows}``.
+
+    Rotates accounts per partition: a quota rejection marks that project
+    exhausted and the same partition is retried on the next one.
+    """
+    _validate_fill(req)
     src = source or BigQuerySource()
     if not src.available():
         logger.warning("bigquery_fill_unavailable")
@@ -159,21 +195,27 @@ def backfill_solana_from_bigquery(
     for day in req.dates:
         for table in req.tables:
             key = f"solana/{day}/{table}"
-            if written_total >= req.max_rows:
-                logger.warning("bigquery_fill_max_rows_reached", max_rows=req.max_rows)
-                return counts
-            try:
-                total = _read_pages(ctx, table, day, sink=None) if req.dry_run else _guarded_write(ctx, table, day)
-            except ClickHouseUnavailable:
-                logger.error("bigquery_fill_aborted_clickhouse_unavailable", date=day, table=table)
-                raise
-            except BigQueryQuotaError:
-                logger.error("bigquery_fill_aborted_quota", date=day, table=table)
-                raise
-            except Exception as exc:  # noqa: BLE001 — one bad date must not abort the run
-                logger.warning("bigquery_fill_partition_failed", date=day, table=table, error=str(exc)[:120])
-                counts[key] = 0
-                continue
+            if req.max_rows > 0 and written_total >= req.max_rows:
+                # 2026-11-23: a truncation used to log a WARNING and return
+                # normally, so the caller saw success. That is how every solana
+                # day ended up holding ~200k rows (the old default cap) while
+                # the run reported ok. Name the truncation and let the caller
+                # fail.
+                logger.warning(
+                    "bigquery_fill_max_rows_reached",
+                    max_rows=req.max_rows,
+                    truncated_at=day,
+                    written_total=written_total,
+                )
+                ctx.truncated_at = day
+                # 2026-11-23: a truncation must be LOUD. Returning counts here
+                # is the 200k-stub bug: the caller saw success having written a
+                # fraction of the window. Raise so the CLI exits non-zero.
+                raise BackfillTruncatedError(
+                    f"fill stopped at --max-rows={req.max_rows} while processing "
+                    f"{day}; the remaining dates were NOT written"
+                )
+            total = _write_one(ctx, day, table, req)
             counts[key] = total
             written_total += total
             logger.info(
@@ -184,8 +226,6 @@ def backfill_solana_from_bigquery(
                 dry_run=req.dry_run,
                 total=written_total,
             )
-    if written_total >= req.max_rows:
-        logger.warning("bigquery_fill_max_rows_reached", max_rows=req.max_rows)
     return counts
 
 

@@ -18,6 +18,7 @@ def run_fill_solana(args: argparse.Namespace) -> int:
     """Run fill-solana — BigLake → ClickHouse, volume-guarded, no RPC."""
     from lite_indexer.ingest.lake_backfill import expand_dates
     from lite_indexer.ingest.lake_bigquery_solana import (
+        BackfillTruncatedError,
         SolanaBigQueryFillRequest,
         backfill_solana_from_bigquery,
     )
@@ -59,6 +60,18 @@ def run_fill_solana(args: argparse.Namespace) -> int:
         logger.warning("bigquery_fill_bad_request", error=str(exc)[:120])
         print(f"error: {exc}", file=sys.stderr)  # noqa: T201
         return 2
+    except BackfillTruncatedError as exc:
+        # 2026-11-23: make truncation LOUD and non-zero. Before this, hitting
+        # --max-rows returned normally and the run looked successful while
+        # writing a fraction of the requested window -- the 200k-stub-day bug.
+        logger.error("bigquery_fill_truncated", error=str(exc)[:200], max_rows=req.max_rows)
+        print(f"TRUNCATED: {exc}", file=sys.stderr)  # noqa: T201
+        print(  # noqa: T201
+            "  the dates above were NOT written. Raise --max-rows and re-run;\n"
+            "  the writers dedup, so re-running is safe.",
+            file=sys.stderr,
+        )
+        return 4
     summary = {
         "chain": "solana",
         "dry_run": req.dry_run,

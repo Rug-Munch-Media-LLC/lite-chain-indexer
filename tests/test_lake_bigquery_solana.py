@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from lite_indexer.ingest.lake_bigquery_solana import (
+    BackfillTruncatedError,
     SolanaBigQueryFillRequest,
     backfill_solana_from_bigquery,
 )
@@ -143,17 +144,39 @@ def test_batching_multi_batch_writes(tmp_path: Any) -> None:
 
 
 def test_max_rows_hard_stops(tmp_path: Any) -> None:
+    """A --max-rows cap must TRUNCATE LOUDLY, not return partial success.
+
+    2026-11-23: this test used to assert that a capped run returned a short
+    ``counts`` dict as if it had succeeded. That contract is the bug -- every
+    fill stopped at the old 200_000 default and reported ok, leaving each day a
+    ~200k-row stub. A cap now raises BackfillTruncatedError and the CLI exits 4.
+    """
+    rows = [_raw_row(i) for i in range(25)]
+    runner = FakeRunner({DAY: rows, "2026-09-22": rows, "2026-09-23": rows})
+    with pytest.raises(BackfillTruncatedError) as exc:
+        backfill_solana_from_bigquery(
+            _req(dates=[DAY, "2026-09-22", "2026-09-23"], max_rows=30),
+            source=_source(tmp_path, runner),
+            ch_writer=FakeCHWriter(),
+        )
+    # The error names the day it stopped on, so the operator knows what is missing.
+    assert "2026-09-23" in str(exc.value)
+    assert "30" in str(exc.value)
+
+
+def test_no_cap_writes_every_day(tmp_path: Any) -> None:
+    """max_rows=0 (the new default) means unlimited -- every date is written."""
     rows = [_raw_row(i) for i in range(25)]
     runner = FakeRunner({DAY: rows, "2026-09-22": rows, "2026-09-23": rows})
     counts = backfill_solana_from_bigquery(
-        _req(dates=[DAY, "2026-09-22", "2026-09-23"], max_rows=30),
+        _req(dates=[DAY, "2026-09-22", "2026-09-23"], max_rows=0),
         source=_source(tmp_path, runner),
         ch_writer=FakeCHWriter(),
     )
     assert f"solana/{DAY}/token_transfers" in counts
     assert "solana/2026-09-22/token_transfers" in counts
-    assert "solana/2026-09-23/token_transfers" not in counts
-    assert sum(counts.values()) == 50
+    assert "solana/2026-09-23/token_transfers" in counts
+    assert sum(counts.values()) == 75
 
 
 # ── Bad date never aborts ────────────────────────────────────────────
