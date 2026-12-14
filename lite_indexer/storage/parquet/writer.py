@@ -131,8 +131,12 @@ class ParquetExporter(ExportFlowMixin, ExportDayMixin, ExportStateMixin):
             logger.warning("parquet_rclone_missing", bin=self.rclone_bin)
             return False
         try:
+            # 2026-11-25: --s3-no-check-bucket is REQUIRED for b2-chainlake.
+            # B2 refuses CreateBucket for a bucket-scoped key, so rclone probes
+            # and dies with "CreateBucket ... AccessDenied: not entitled".
+            # Measured: without it every copy fails; with it the upload verifies.
             copy = tool_run(
-                [self.rclone_bin, "copy", str(local), remote],
+                [self.rclone_bin, "copy", "--s3-no-check-bucket", str(local), remote],
                 capture_output=True,
                 text=True,
                 timeout=600,
