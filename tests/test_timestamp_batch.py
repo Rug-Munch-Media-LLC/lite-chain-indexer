@@ -12,8 +12,9 @@ Contracts:
 * a slow/429-ing provider hits the phase deadline and the phase returns
   instead of blocking the cycle
 * interpolation fills every unresolved block from the anchors
-* ``_enrich_timestamps`` leaves events UNTIMESTAMPED on failure — it never
-  invents wall-clock time (the 2026-12-13 bsc/polygon inversion)
+* ``_enrich_timestamps`` raises ``UnresolvedBlockTimestampError`` on failure —
+  it never invents wall-clock time (the 2026-12-13 bsc/polygon inversion), and
+  the caller aborts the range instead of persisting it
 
 Hermetic — no network, no disk.
 """
@@ -27,6 +28,7 @@ from typing import Any
 import pytest
 
 from lite_indexer.indexer._rpc_fetch import RpcFetchMixin
+from lite_indexer.indexer._ts_guard import UnresolvedBlockTimestampError
 from lite_indexer.rpc import client as rc
 from lite_indexer.rpc.client import fetch_block_timestamps
 
@@ -198,12 +200,13 @@ class _StubIndexer(RpcFetchMixin):
 
 
 async def test_enrich_timestamps_never_fabricates_a_timestamp(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A failed anchor resolution must leave the event UNTIMESTAMPED.
+    """A failed anchor resolution must RAISE, leaving the event UNTIMESTAMPED.
 
     Regression for the bsc/polygon inversion (docs/TIMESTAMP-INVERSION.md):
     the enrichment used to write ``datetime.now(UTC)`` here, which is how
     18,883,882 bsc rows and 106,300,228 polygon rows ended up carrying ingest
-    time instead of block time.
+    time instead of block time. Post-#52 the seam raises, so the caller aborts
+    the range instead of persisting a fabricated timestamp.
     """
 
     async def _boom(_blocks):
@@ -212,13 +215,17 @@ async def test_enrich_timestamps_never_fabricates_a_timestamp(monkeypatch: pytes
     stub = _StubIndexer(_boom)
     events = [{"blockNumber": 10}, {"blockNumber": 11}]
 
-    out = await stub._enrich_timestamps(events)
+    with pytest.raises(UnresolvedBlockTimestampError) as excinfo:
+        await stub._enrich_timestamps(events)
 
-    assert len(out) == 2
-    assert all("blockTimestamp" not in e for e in out), "must NOT invent wall-clock time"
+    assert excinfo.value.chain == "bsc"
+    assert excinfo.value.blocks == [10, 11], "every unresolved block is named"
+    assert excinfo.value.missing == 2
+    assert all("blockTimestamp" not in e for e in events), "must NOT invent wall-clock time"
 
 
 async def test_enrich_timestamps_timeout_leaves_events_unresolved(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deadline-bounded phase resolves nothing → the seam raises, no row written."""
     from lite_indexer.indexer import _rpc_fetch
 
     monkeypatch.setattr(_rpc_fetch, "TIMESTAMP_PHASE_DEADLINE_S", 0.05)
@@ -231,8 +238,10 @@ async def test_enrich_timestamps_timeout_leaves_events_unresolved(monkeypatch: p
     events = [{"blockNumber": 10}, {"blockNumber": 11}]
 
     started = time.monotonic()
-    out = await stub._enrich_timestamps(events)
+    with pytest.raises(UnresolvedBlockTimestampError) as excinfo:
+        await stub._enrich_timestamps(events)
     elapsed = time.monotonic() - started
 
     assert elapsed < 1.0, "enrichment deadline must bound the phase"
-    assert all("blockTimestamp" not in e for e in out), "a timeout must not fabricate a timestamp"
+    assert excinfo.value.blocks == [10, 11], "a timeout must not fabricate a timestamp"
+    assert all("blockTimestamp" not in e for e in events), "no row may carry a fabricated time"
