@@ -81,6 +81,10 @@ class EnvioSource:
         "blast": "81457",
         "tron": "728126428",
         "hyperliquid": "999",
+        # 2026-12-05: HyperSync serves Robinhood (chain 4663); DATA-SOURCE-MATRIX
+        # already recorded it as robinhood's ONLY lake. It was missing from this
+        # map, so the chain had zero lake sources in code. GET / -> 405 = alive.
+        "robinhood": "4663",
     }
 
     #: Chains with a verified ``-traces`` HyperRPC subdomain.
