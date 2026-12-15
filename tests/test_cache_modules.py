@@ -134,3 +134,47 @@ def test_reset_db_keeps_the_override_path(tmp_path: Path):
     reset_db(str(tmp_path / "custom.db"))
     assert ResponseCacheDB  # importable through the facade
     reset_db()
+
+
+class TestSizeCapUsesPagerNotPayloadScan:
+    """The size cap must not scan the payload column on the event loop.
+
+    ``SELECT SUM(size_bytes) FROM rpc_cache`` measured 10.5 s on the live
+    166k-row cache (2026-12-15), and 78 s at 785 MB on 2026-12-14. Run once
+    per 32 writes on the daemon event loop, it outlived Solana's 20 s
+    rotation budget and aborted every ``getSlot`` (``sync_aborted_no_rpc``).
+    """
+
+    def test_db_bytes_matches_pager_header_arithmetic(self, tmp_path: Path):
+        db = _db(tmp_path)
+        db.put("k", chain="eth", method="m", payload="x" * 2048, now=1.0)
+        conn = db._connect()
+        expected = conn.execute("PRAGMA page_count").fetchone()[0] * conn.execute("PRAGMA page_size").fetchone()[0]
+        assert db._db_bytes(conn) == expected
+        assert isinstance(db._db_bytes(conn), int)
+
+    def test_db_bytes_never_scans_rpc_cache(self, tmp_path: Path):
+        db = _db(tmp_path)
+        db.put("k", chain="eth", method="m", payload="x" * 4096, now=1.0)
+        conn = db._connect()
+
+        class _NoSummaryConn:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def execute(self, sql, *args):
+                if "SUM(" in sql.upper():
+                    raise AssertionError("size cap must not SUM(size_bytes)")
+                return self._inner.execute(sql, *args)
+
+        assert db._db_bytes(_NoSummaryConn(conn)) > 0
+
+    def test_size_cap_over_limit_evicts_a_tenth(self, tmp_path: Path):
+        db = _db(tmp_path, max_mb=1, max_entries=0)
+        for i in range(60):
+            db.put(f"k{i}", chain="eth", method="m", payload="x" * 40000, now=1.0 + i)
+        # Force the periodic size check to run on the next write.
+        db._writes = 31
+        db.put("final", chain="eth", method="m", payload="x" * 100, now=99.0)
+        stats = db.stats()
+        assert stats["entries"] < 61

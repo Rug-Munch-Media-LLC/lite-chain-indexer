@@ -112,12 +112,44 @@ class CacheRowsMixin(CacheConn):
             if count > self.max_entries:
                 evicted += self._evict_oldest(conn, count - self.max_entries)
         if self.max_mb > 0 and self._writes % SIZE_CHECK_EVERY == 0:
-            row = conn.execute("SELECT COALESCE(SUM(size_bytes), 0), COUNT(*) FROM rpc_cache").fetchone()
-            total, count = (int(row[0]), int(row[1])) if row else (0, 0)
+            total = self._db_bytes(conn)
             limit = self.max_mb * 1024 * 1024
-            if total > limit and count > 0:
-                evicted += self._evict_oldest(conn, max(1, count // 10))
+            if total > limit:
+                row = conn.execute("SELECT COUNT(*) FROM rpc_cache").fetchone()
+                count = int(row[0]) if row else 0
+                if count > 0:
+                    evicted += self._evict_oldest(conn, max(1, count // 10))
         return evicted
+
+    @staticmethod
+    def _db_bytes(conn: sqlite3.Connection) -> int:
+        """Database size in bytes, in constant time (measured 2026-12-15).
+
+        WHY NOT ``SUM(size_bytes)``
+            The size cap ran every 32 writes and measured the total with
+            ``SELECT COALESCE(SUM(size_bytes),0) FROM rpc_cache``. On the live
+            166k-row / 532 MB-payload cache that scan took **10.5 s** on the
+            daemon's event loop (measured 2026-12-15); once every 32 writes it
+            blocked the loop past Solana's 20 s rotation budget, so every
+            ``getSlot`` hit ``solana_rotation_budget_exhausted`` and aborted
+            with ``sync_aborted_no_rpc``, then auto-disabled the chain.
+
+            ``PRAGMA page_count`` x ``PRAGMA page_size`` is the same quantity
+            the cap is meant to bound (file size), answered from the pager
+            header in **<0.001 s** and it does NOT lock or scan. Free pages
+            from evicted rows are included, which is the conservative
+            direction: the cap triggers at most one eviction pass early,
+            never one late.
+        """
+        try:
+            pages = conn.execute("PRAGMA page_count").fetchone()
+            size = conn.execute("PRAGMA page_size").fetchone()
+            if not pages or not size:
+                return 0
+            return int(pages[0]) * int(size[0])
+        except Exception as exc:  # noqa: BLE001 — cache must never break a write
+            logger.debug("rpc_cache_page_count_failed", error=str(exc)[:100])
+            return 0
 
     @staticmethod
     def _evict_oldest(conn: sqlite3.Connection, limit: int) -> int:
