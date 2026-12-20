@@ -22,6 +22,7 @@ from lite_indexer.config import (
     DEX_SKIP_TO_HEAD,
     DEX_SKIP_TO_HEAD_HOURS,
     HEAD_BUFFER,
+    LAKE_GAP_PLAN,
     REORG_PROTECTION_ENABLED,  # noqa: F401 — patched by tests
     STATE_BACKWARD_PROTECTION,
     STATE_REGRESSION_TOLERANCE_BLOCKS,
@@ -45,6 +46,11 @@ from lite_indexer.storage.ch_write_pool import run_ch_write
 from lite_indexer.strategies import EVMChainStrategy, SolanaStrategy, TronStrategy
 
 logger = get_logger(__name__)
+
+
+def _lake_skip_applies(plan: Any) -> bool:
+    """True when a plan exists and answers at least one pending block."""
+    return plan is not None and plan.skipped_blocks > 0
 
 
 class SyncLoopMixin(ReorgPhaseMixin, IndexerMixinBase):
@@ -164,6 +170,7 @@ class SyncLoopMixin(ReorgPhaseMixin, IndexerMixinBase):
         highwater = self._highwater.load()
         if highwater is not None and from_block < highwater - STATE_REGRESSION_TOLERANCE_BLOCKS:
             ch_max = await asyncio.to_thread(self._fetch_ch_max_block)
+            self._ch_max_seen = ch_max
             resume = max(highwater, ch_max or 0) + 1
             if resume > from_block:
                 logger.warning(
@@ -183,6 +190,7 @@ class SyncLoopMixin(ReorgPhaseMixin, IndexerMixinBase):
 
         # No high-water mark: only trust CH when it is actually AHEAD.
         ch_max = await asyncio.to_thread(self._fetch_ch_max_block)
+        self._ch_max_seen = ch_max
         if ch_max is not None and from_block < ch_max - STATE_REGRESSION_TOLERANCE_BLOCKS:
             resume = ch_max + 1
             logger.warning(
@@ -255,7 +263,72 @@ class SyncLoopMixin(ReorgPhaseMixin, IndexerMixinBase):
         if to_block - from_block > cycle_cap:
             to_block = from_block + cycle_cap
 
-        return from_block, to_block
+        return self._apply_lake_gap_plan(from_block, to_block, summary)
+
+    def _lake_plan(self, from_block: int, to_block: int) -> Any | None:
+        """The lake gap plan for this window, or None when the lake cannot help."""
+        try:
+            from lite_indexer.lake.coverage import lake_block_intervals
+            from lite_indexer.lake.gap_plan import plan_lake_gaps
+
+            # evm_transfers only: solana/tron number by slot and write other
+            # tables, so their block numbers are not comparable to a log range.
+            intervals = lake_block_intervals(self.chain, "evm_transfers")
+            if not intervals:
+                return None
+            return plan_lake_gaps(
+                from_block,
+                to_block,
+                lake_intervals=intervals,
+                indexed_max=self._ch_max_seen,
+            )
+        except Exception as exc:  # planning must never halt ingest (fail open, logged)
+            logger.debug("lake_gap_plan_failed", chain=self.chain, error=str(exc)[:120])
+            return None
+
+    def _apply_lake_gap_plan(
+        self,
+        from_block: int,
+        to_block: int,
+        summary: dict[str, Any],
+    ) -> tuple[int, int] | None:
+        """Ask the lake before the pool: drop a prefix it already answers.
+
+        The lake is a per-(chain, day) Parquet store of rows that are ALREADY
+        indexed — not an RPC endpoint, so it can never produce a block nobody has
+        indexed. What it can do is prove that a prefix of this cycle's window is
+        already in ClickHouse, and that prefix must not be re-fetched.
+
+        Fails open: any error, an absent mount, or a chain whose numbering is not
+        block-based leaves the window untouched. Ingestion must never stop for a
+        cache miss.
+        """
+        if not LAKE_GAP_PLAN:
+            return from_block, to_block
+        plan = self._lake_plan(from_block, to_block)
+        if not _lake_skip_applies(plan):
+            return from_block, to_block
+        self._record_lake_skip(plan, summary, from_block, to_block)
+        if plan.fully_served:
+            return None
+        return plan.rpc_ranges[0][0], to_block
+
+    def _record_lake_skip(self, plan: Any, summary: dict[str, Any], from_block: int, to_block: int) -> None:
+        """Count and log the blocks the lake answered instead of the pool."""
+        metrics.incr_labeled("lite_indexer_lake_gap_blocks_skipped", chain=self.chain)
+        logger.info(
+            "lake_gap_skip",
+            chain=self.chain,
+            window=(from_block, to_block),
+            lake_ranges=plan.lake_ranges,
+            rpc_ranges=plan.rpc_ranges,
+            skipped_blocks=plan.skipped_blocks,
+        )
+        summary.setdefault("lake_gap_skipped_blocks", 0)
+        summary["lake_gap_skipped_blocks"] = int(summary["lake_gap_skipped_blocks"]) + plan.skipped_blocks
+        if plan.fully_served:
+            logger.info("lake_served_window", chain=self.chain, window=(from_block, to_block))
+            summary["status"] = "lake_served"
 
     def _dex_window_is_stale(self, from_block: int) -> bool:
         """True when the sync window start is deeper than DEX_SKIP_TO_HEAD_HOURS

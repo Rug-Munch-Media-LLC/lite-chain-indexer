@@ -112,7 +112,7 @@ class ColdStore:
     Args:
         remote: rclone remote root of the parquet archive
             (defaults to ``HISTORICAL_PARQUET_REMOTE``, i.e.
-            ``b2-crypt-v2:chain-data/parquet``; the retired v1 remote is
+            ``rugmunch-b2:rmi-chain-lake-90d/parquet``; the retired v1 remote is
             mapped to it by ``cold_parquet.align_remote``).
         rclone_bin: Path to the rclone binary.
         mount_dir: Local directory where the B2 remote is mounted

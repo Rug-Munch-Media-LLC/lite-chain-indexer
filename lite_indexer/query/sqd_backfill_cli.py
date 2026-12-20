@@ -28,7 +28,7 @@ from lite_indexer.query.sqd_source import SQDPortalError, SQDSource
 __all__ = ["count_rows", "publish_day", "cli"]
 
 #: Archive root. Overridable so an operator can target a scratch bucket.
-DEFAULT_REMOTE = "b2-crypt-v2:chain-data/parquet"
+DEFAULT_REMOTE = "rugmunch-b2:rmi-chain-lake-90d/parquet"
 
 
 def count_rows(

@@ -83,6 +83,9 @@ class IndexerMixinBase:
     _reconcile_rewinds: list[tuple[int, int]]
     # Set by ``_determine_block_range``; default keeps reads safe.
     _last_tip: int | None = None
+    # Highest ClickHouse block seen this cycle, stashed by the state guard so
+    # the lake gap planner can refuse to skip a block CH does not hold yet.
+    _ch_max_seen: int | None = None
     # EVM WebSocket head pool (rpc/head_pool.py) — none = not started/disabled.
     _head_pool_task: asyncio.Task[None] | None
     _head_wakeup: asyncio.Event | None

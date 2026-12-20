@@ -71,7 +71,7 @@ def _add_export_parquet_parser(sub: SubParsers) -> None:
         "--remote",
         type=str,
         default=None,
-        help="rclone remote root (default: PARQUET_REMOTE env or b2-crypt-v2:chain-data/parquet)",
+        help="rclone remote root (default: PARQUET_REMOTE env or rugmunch-b2:rmi-chain-lake-90d/parquet)",
     )
     export_parser.add_argument(
         "--publish-snapshot",

@@ -21,7 +21,7 @@ from typing import Any
 from lite_indexer.storage.archive_specs import TABLE_KINDS as _SPEC_KINDS
 
 # The hourly producer writes the v2 bucket; v1 (legacy) stopped 2026-08-31.
-PRODUCER_REMOTE = "b2-crypt-v2:chain-data/parquet"
+PRODUCER_REMOTE = "rugmunch-b2:rmi-chain-lake-90d/parquet"
 LEGACY_REMOTE = "b2-crypt:chain-data/parquet"
 
 # Table → parquet file-kind. The export writes transfers + dex today;

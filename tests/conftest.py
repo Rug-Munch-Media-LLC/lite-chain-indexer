@@ -54,6 +54,15 @@ def _mp(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
 # nats-py client loops). This line MUST stay above every lite_indexer import.
 os.environ["NATS_ENABLED"] = "0"
 
+# ── Live-infra isolation: the B2 lake fuse mount ────────────────────────────
+# The lake gap planner (lite_indexer/lake/coverage.py) asks which block ranges
+# the lake already holds; its default root is /var/data/b2-mount, which EXISTS
+# on Talos. A sync-loop test then globbed 90 days of real Parquet over the FUSE
+# mount and sat in D-state (test_concurrent_chain_sync, 2026-12-20). Point the
+# lake root at a path that does not exist in tests: an absent mount is "no
+# coverage" by contract, never an exception.
+os.environ.setdefault("LITE_INDEXER_LAKE_ROOT", "/nonexistent/lake-mount-for-tests")
+
 # NODEREAL_KEY is REQUIRED at import time (lite_indexer/chains/endpoints.py
 # raises a startup error when it is unset — the NodeReal BSC endpoint URL is
 # built from it and must never silently fall out of the pool). Provide a

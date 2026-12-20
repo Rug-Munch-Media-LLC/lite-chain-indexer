@@ -638,7 +638,9 @@ class TestExportPublish:
         assert raw["tables"]["evm_transfers"]["parquet_files"] == ["ethereum_2026-08-01.parquet"]
         # rclone copy + rclone check to the snapshot remote
         assert calls[0][0:2] == ["rclone", "copy"]
-        assert calls[0][3] == "b2-crypt:chain-data/snapshots/2026-08-01/ethereum"
+        # The copy carries --s3-no-check-bucket (B2 refuses CreateBucket for a
+        # bucket-scoped key), so the remote is the LAST argument, not index 3.
+        assert calls[0][-1] == "b2-crypt:chain-data/snapshots/2026-08-01/ethereum"
         assert calls[1][0:2] == ["rclone", "check"]
 
     def test_publish_snapshot_skips_empty_dir(self, tmp_path: Path) -> None:

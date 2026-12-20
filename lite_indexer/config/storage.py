@@ -109,6 +109,16 @@ HOLDER_BALANCES_MV_ENABLED: bool = os.environ.get("HOLDER_BALANCES_MV_ENABLED", 
 DEX_SKIP_TO_HEAD: bool = os.environ.get("DEX_SKIP_TO_HEAD", "0") != "0"
 DEX_SKIP_TO_HEAD_HOURS: int = int(os.environ.get("DEX_SKIP_TO_HEAD_HOURS", "24") or "24")
 
+# 6. Lake gap planning (default ON): before a cycle's block window reaches the
+#    RPC pool, ask the local biglake Parquet archive which prefix it already
+#    answers — a block whose rows are in the lake AND in ClickHouse must not be
+#    fetched again. Saves pool budget on stale-state resumes, reorg re-scans and
+#    every re-fetch of an archived range; it can NEVER serve a new block, because
+#    the lake only holds rows somebody already indexed. Set LAKE_GAP_PLAN=0 to
+#    disable (fail-open: an absent mount or a read error just leaves the window
+#    untouched).
+LAKE_GAP_PLAN: bool = os.environ.get("LAKE_GAP_PLAN", "1") != "0"
+
 # Wallet-access table / projection names.
 CH_TOKEN_META_TABLE: str = "wallet_memory.token_meta_ref"
 CH_HOLDER_BALANCES_TABLE: str = "wallet_memory.holder_balances"
@@ -234,7 +244,7 @@ PARQUET_DIR: Path = DATA_DIR / "parquet"
 # Remote root for the parquet archive. Canonical prefix (matches the
 # live hourly export script /root/scripts/lite-indexer-parquet-daily.sh
 # and the DuckDB read path in lite_indexer.storage.duckdb_query).
-PARQUET_REMOTE: str = os.environ.get("PARQUET_REMOTE", "b2-crypt-v2:chain-data/parquet")
+PARQUET_REMOTE: str = os.environ.get("PARQUET_REMOTE", "rugmunch-b2:rmi-chain-lake-90d/parquet")
 PARQUET_RCLONE_BIN: str = os.environ.get("PARQUET_RCLONE_BIN", "rclone")
 # Min age (days) of rows eligible for cold storage (keep hot window).
 # Used for the --days backfill mode; the daily job exports an explicit

@@ -1,0 +1,35 @@
+# Firecrawl research log — free data lakes + free RPCs (2026-12-20)
+
+## free blockchain data lake parquet public datasets S3 bigquery
+
+1. [Blockchain Data Lake](https://docs.bitquery.io/docs/data-lake/) — The Bitquery Blockchain Data Lake is the complete archive of a blockchain, from genesis to the current tip, as raw block files you stream into your own systems.
+2. [Google Cloud adds 11 blockchains to data warehouse 'BigQuery' - Cointelegraph](https://cointelegraph.com/news/google-cloud-adds-11-blockchains-data-warehouse-big-query/) — Google's BigQuery added 11 new public data sets for blockchain networks, allowing users to obtain a variety of data from these networks.
+3. [Recommend appropriate data eng stack for a blockchain indexer : r/dataengineering](https://www.reddit.com/r/dataengineering/comments/pzs179/recommend_appropriate_data_eng_stack_for_a/) — GCP has several blockchains on their Bigquery Public Datasets collection since 2019. Here's a polygon article, they were added recently to the ...
+4. [NEAR Public Lakehouse](https://github.com/near/near-public-lakehouse) — NEAR pays for the storage and doesn't charge you to use the public dataset. To learn more about BigQuery public datasets check this page. Google ...
+5. [Query Private Datasets - Dekart](https://dekart.xyz/docs/about/your-datasets/) — BigQuery Public Datasets. Dekart offers 2 different options to work with private datasets: Free for single person use. Configure access to private BigQuery ...
+6. [Where can you get blockchain transaction data in order to analyze using Google BigQuery or some equivalent?](https://www.quora.com/Where-can-you-get-blockchain-transaction-data-in-order-to-analyze-using-Google-BigQuery-or-some-equivalent) — blockchains are peer-to-peer software - you don't need to pay some corporation for access to that data, it's available to everybody, for free.
+7. [The list of public blockchain datasets in BigQuery](https://github.com/multiversx/blockchain-etl-public-datasets) — The list of public blockchain datasets in BigQuery. Public Blockchain Datasets Network BigQuery Lag PubSub Node repo(s) Indexer repo(s) bitcoin-etl-airflow,
+8. [Google Cloud adds data support for 11 more blockchains](https://blockworks.com/news/google-cloud-additional-blockchain-support-bit-query) — Google Cloud has added 11 more blockchains to public data sets on BigQuery, the tech giant's data analytics service launched in 2010.
+
+## free crypto RPC provider no API key public endpoints 2026
+
+1. [Free RPC Endpoints in 2026: What 'Free' Actually Gets You - SwiftNodes](https://swiftnodes.io/blog/free-rpc-endpoints-real-limits) — The four kinds of free 1. Public endpoints. No signup, no key, no contract — and no promises. crypto, no KYC. Get an API key in 30 seconds … we ...
+2. [Free Public RPC Endpoints — 10 Keyless Networks](https://blockmachine.io/public-rpc-endpoints) — # Free Public RPC Endpoints No signup or API key required.  ## Free RPC endpoints by chain ### Free Public Ethereum RPC Endpoint A free, keyless Ethereum RPC en
+3. [23 Best Free Crypto APIs in December 2026 (Prices, No Key)](https://coinstats.app/blog/best-free-crypto-api/) — # 23 Best Free Crypto APIs in 2026 (Free Tiers Compared) ## The 23 best free crypto APIs at a glance | Provider | Free tier | Signup | Entry price | AI / MCP | 
+4. [Free Public RPC Endpoints for Ethereum, BSC, Bitcoin](https://nownodes.io/public-endpoints) — # Free Public RPC Endpoints Connect to free public RPC nodes for Ethereum, Binance Smart Chain (BSC), and Bitcoin without an API key.  ## Why Use Public RPC Nod
+5. [The 12 best blockchain node providers in 2026: a decision guide](https://www.alchemy.com/overviews/blockchain-node-providers) — # The 12 best blockchain node providers in 2026: a decision guide ## The best blockchain node providers at a glance | Provider | Free tier | Paid pricing | Free
+6. [PublicNode: Free Blockchain RPC Endpoints & Dedicated Nodes](https://www.publicnode.com/) — # Web3 infrastructure  without the overhead Free RPC endpoints for 78 blockchains.  ## PublicNode FAQ ### Is PublicNode free? Public RPC endpoints are free to u
+7. [Best Free RPC Node Providers of 2026 - Reviews & Comparison](https://sourceforge.net/software/rpc-node/free-version/) — SwiftNodes provides multi-chain blockchain RPC access through one API key ... Developers can use public endpoints without an API key within free-tier ...
+8. [Free RPC URLs for 66 Blockchains, 99.9% Uptime | FREERPC.com](https://freerpc.com/) — Free RPC URLs and endpoints for 66 blockchains, Ethereum, Solana, Bitcoin + more. No signup. 99.9% uptime. 50+ networks with no registration required.
+
+## free blockchain data API free tier archive node provider 2026
+
+1. [5 Best Onchain Data APIs for Developers in 2026 | by Kevin Meneses González](https://medium.com/coinmonks/5-best-onchain-data-apis-for-developers-in-2026-1cf68e1c4920) — We compare five of the best onchain data APIs available to developers in 2026 — Mobula, Moralis, Bitquery, The Graph, and GoldRush (Covalent)
+2. [Best Blockchain APIs for Cloud of 2026 - Reviews & Comparison](https://sourceforge.net/software/blockchain-apis/saas/) — NOWNodes is a blockchain infrastructure provider that gives developers and businesses API-based access to blockchain nodes without the need to deploy, sync, or 
+3. [A Decision Tree for Choosing a Free Crypto API in 2026](https://coinmarketcap.com/academy/article/a-decision-tree-for-choosing-a-free-crypto-api-in-2026) — Five decisions that point to the right free crypto API: whole market or one venue, free history, commercial path, metered credits or platform, cross-asset ...
+4. [Best Free Crypto APIs in 2026 for Developers](https://apidog.com/blog/best-free-crypto-apis-2026/) — What Makes a Good Crypto API in 2026? · Real-time market data · Historical OHLCV data · Multi-chain wallet support · DeFi protocol visibility · Portfolio analyt
+5. [Best Blockchain Data Software • October 2026](https://api2.f6s.com/software/category/blockchain-data) — Find the best Blockchain Data software of 2026. providing historical and real-time data for 40+ blockchains via GraphQL APIs, Offers developer free tier and ...
+6. [Blockchain API 2026: 13 RPC Node Providers Compared - Crypto Infrastructure](https://cryptoinfrastructure.io/blockchain-api/) — # Blockchain APIs and RPC Node Providers: Alchemy, Infura, QuickNode and 10 More ## Alchemy vs Infura vs QuickNode |  | Alchemy | Infura | QuickNode | |-|-|-|-|
+7. [Blockchain Infrastructure: RPC, Clusters & Staking](https://www.quicknode.com/infrastructure) — Core RPC API is shared, multi-tenant access to full and archive nodes across 80+ chains, Launched in January 2026, it gives HyperEVM teams one data and ...
+8. [Top 12 Crypto API Providers for Developers in 2026: Build Smarter, Not Harder - BTCC](https://www.btcc.com/en-US/square/Cryptopolitan/1605574) — CoinGecko apart is its remarkably generous free tier, accessing archive node data for deep historical analysis. Offers a free tier for ...
+

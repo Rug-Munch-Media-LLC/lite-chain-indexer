@@ -8,7 +8,7 @@ set -euo pipefail
 
 MIN_FREE_GIB="${MIN_FREE_GIB:-40}"
 STAGE="${STAGE_DIR:-/data/clickhouse/user_files/archive-stream}"
-remote="${ARCHIVE_REMOTE:-b2-crypt-v2:chain-data/parquet}"
+remote="${ARCHIVE_REMOTE:-rugmunch-b2:rmi-chain-lake-90d/parquet}"
 rc=0
 
 free_gib=$(df --output=avail -BG "$STAGE" | tail -1 | tr -dc '0-9')

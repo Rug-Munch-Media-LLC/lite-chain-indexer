@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 #: Where verified units land. Overridable for a dry run or a test.
-DEFAULT_REMOTE = "b2-crypt-v2:chain-data/parquet"
+DEFAULT_REMOTE = "rugmunch-b2:rmi-chain-lake-90d/parquet"
 
 #: DuckDB is the only writer. It is already a hard dependency of every reader in
 #: this repo, so using it here adds nothing to the install surface.
@@ -122,13 +122,10 @@ def _rclone_exists(key: str) -> bool:
     parent, name = _split_key(key)
     if not parent or not name:
         return False
-    proc = subprocess.run(
-        ["rclone", "lsf", parent], capture_output=True, text=True, check=False
-    )
+    proc = subprocess.run(["rclone", "lsf", parent], capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         return False
     return name in proc.stdout.splitlines()
-
 
 
 def _rclone_size(key: str) -> int:
@@ -147,7 +144,9 @@ def _rclone_size(key: str) -> int:
         return -1
     proc = subprocess.run(
         ["rclone", "lsjson", parent, "--files-only"],
-        capture_output=True, text=True, check=False,
+        capture_output=True,
+        text=True,
+        check=False,
     )
     if proc.returncode != 0 or not proc.stdout.strip():
         return -1
@@ -158,7 +157,6 @@ def _rclone_size(key: str) -> int:
     except (ValueError, TypeError):
         return -1
     return -1
-
 
 
 def _count_rows(part: Path) -> int:
@@ -199,13 +197,9 @@ def _write_parquet(rows: Iterable[Mapping[str, Any]], part: Path) -> None:
         # LAKE_DUCKDB_MEMORY_LIMIT (2GB) / LAKE_DUCKDB_THREADS (4) as the canonical
         # bounded settings "every lake read must apply". The writer never applied them.
         from lite_indexer.lakes.registry import duckdb_settings
-        
+
         _settings = " ".join(f"{stmt};" for stmt in duckdb_settings())
-        sql = (
-            f"{_settings} "
-            f"COPY (SELECT * FROM read_json_auto('{nd}')) "
-            f"TO '{part}' (FORMAT parquet, COMPRESSION zstd)"
-        )
+        sql = f"{_settings} COPY (SELECT * FROM read_json_auto('{nd}')) TO '{part}' (FORMAT parquet, COMPRESSION zstd)"
         proc = subprocess.run([DUCKDB, "-c", sql], capture_output=True, text=True, check=False)
         if proc.returncode != 0:
             raise WriteError("parquet_write_failed", detail=proc.stderr[-300:])

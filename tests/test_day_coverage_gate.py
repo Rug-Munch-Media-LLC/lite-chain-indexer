@@ -74,14 +74,23 @@ def test_assess_separates_loadable_from_no_source():
 
 def test_defects_separate_a_hole_from_a_stall():
     """bsc sat two days behind while every alert read green: that is a stall."""
-    stalled = {"chain": "bsc", "last_day": "2026-12-11", "missing_count": 3,
-               "tip_day": "2026-12-11", "recent_day": "2026-12-11"}
+    stalled = {
+        "chain": "bsc",
+        "last_day": "2026-12-11",
+        "missing_count": 3,
+        "tip_day": "2026-12-11",
+        "recent_day": "2026-12-11",
+    }
     assert verdict.defects(stalled, LAST_EXPECTED) == ["stall", "gap"]
-    healthy = {"chain": "base", "last_day": LAST_EXPECTED, "missing_count": 0,
-               "tip_day": LAST_EXPECTED, "recent_day": LAST_EXPECTED}
+    healthy = {
+        "chain": "base",
+        "last_day": LAST_EXPECTED,
+        "missing_count": 0,
+        "tip_day": LAST_EXPECTED,
+        "recent_day": LAST_EXPECTED,
+    }
     assert verdict.defects(healthy, LAST_EXPECTED) == []
-    empty = {"chain": "blast", "last_day": None, "missing_count": 5,
-             "tip_day": None, "recent_day": None}
+    empty = {"chain": "blast", "last_day": None, "missing_count": 5, "tip_day": None, "recent_day": None}
     assert verdict.defects(empty, LAST_EXPECTED) == ["stall", "gap"]
 
 
@@ -160,7 +169,9 @@ def test_main_prints_a_table_even_when_it_passes(monkeypatch, capsys):
     loaded = {"base": set(day_window)}
     monkeypatch.setattr(client, "loaded_days", lambda *_a, **_k: loaded)
     monkeypatch.setattr(client, "tip_days", lambda *_a, **_k: {})
-    assert _load_gate().main([]) == 0
+    # main() measures from the real UTC clock; --as-of pins the window to the
+    # test's fixed TODAY so the assertion does not expire the next day.
+    assert _load_gate().main(["--as-of", TODAY.isoformat()]) == 0
     out = capsys.readouterr().out
     assert "base" in out
     assert f"window {day_window[0]}..{day_window[-1]}" in out
@@ -191,9 +202,7 @@ def test_integral_tip_within_tolerance_is_not_inverted():
 
 def test_defects_report_inverted_and_stall_exclusively():
     """One tip defect at a time, so the reported cause matches the real one."""
-    inverted = {"last_day": "2026-12-11", "missing_count": 0,
-                "tip_day": "2026-10-24", "recent_day": "2026-12-13"}
+    inverted = {"last_day": "2026-12-11", "missing_count": 0, "tip_day": "2026-10-24", "recent_day": "2026-12-13"}
     assert verdict.defects(inverted, LAST_EXPECTED) == ["inverted"]
-    stalled = {"last_day": "2026-12-01", "missing_count": 0,
-               "tip_day": "2026-12-01", "recent_day": "2026-12-01"}
+    stalled = {"last_day": "2026-12-01", "missing_count": 0, "tip_day": "2026-12-01", "recent_day": "2026-12-01"}
     assert verdict.defects(stalled, LAST_EXPECTED) == ["stall"]

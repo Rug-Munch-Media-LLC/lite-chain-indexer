@@ -258,7 +258,8 @@ def test_evm_traces_address_filter_uses_two_queries() -> None:
 
 def test_evm_traces_unknown_chain_gated() -> None:
     src, fake = _source([])
-    assert src.evm_traces("bsc", 1, 2) == []
+    # bsc is now supported (binance-mainnet); use a chain with no SQD dataset.
+    assert src.evm_traces("blast", 1, 2) == []
     assert fake.calls == []
 
 

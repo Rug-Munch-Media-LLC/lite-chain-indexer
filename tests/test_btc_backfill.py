@@ -90,7 +90,7 @@ def test_write_day_refuses_an_empty_partition_instead_of_publishing_zero_rows(mo
 
 def test_write_day_rejects_an_unknown_table() -> None:
     src, _ = _source(1)
-    with pytest.raises(ValueError, match="unsupported btc unit table"):
+    with pytest.raises(ValueError, match="unsupported unit table"):
         btc_backfill.write_day(src, "evm_transfers", "2026-11-15")
 
 
