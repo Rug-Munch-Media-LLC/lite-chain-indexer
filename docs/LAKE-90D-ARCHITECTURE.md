@@ -13,6 +13,10 @@ window, cold and provable in B2 for the full window, queryable from both.**
 Every component below exists today unless a line says ADD; the status table is
 measured, not aspirational.
 
+The indexing methodology that moves a day through this design is canonical in
+[`INDEXING-DAY-LIFECYCLE.md`](INDEXING-DAY-LIFECYCLE.md) — lake day → index →
+prove → drop, once, with a proof at every gate.
+
 ## 1 · The four planes
 
 ```

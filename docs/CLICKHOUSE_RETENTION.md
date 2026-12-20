@@ -2,6 +2,9 @@
 
 **Status:** canonical · owner=Data Platform · last_updated=2026-09-14
 
+The day-level methodology (lake day → index → prove → drop) is canonical in
+[`INDEXING-DAY-LIFECYCLE.md`](INDEXING-DAY-LIFECYCLE.md).
+
 Hot/cold model for the indexer's ClickHouse store. The **single source of
 truth** is `RETENTION_POLICY` in `lite_indexer/config/storage.py`, mirrored by
 `migrations/013_retention_classes.sql` and enforced by the runtime `ensure_*`
