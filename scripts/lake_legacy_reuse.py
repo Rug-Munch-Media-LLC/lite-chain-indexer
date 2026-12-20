@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import logging
 import os
 import re
 import subprocess
@@ -26,6 +27,8 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 SRC = os.environ.get("LEGACY_PARQUET_REMOTE", "rugmunch-b2:rmi-chain-data/parquet")
 DST = os.environ.get("LAKE_PARQUET_REMOTE", "rugmunch-b2:rmi-chain-lake-90d/parquet")
@@ -49,6 +52,7 @@ def _parse_size(ln: str) -> tuple[str, int] | None:
     try:
         return name.strip(), int(size.strip() or 0)
     except ValueError:
+        logger.debug("lsf_size_unparsable", line=ln[:80])
         return None
 
 
@@ -153,6 +157,7 @@ def _load_day_manifest(chain: str, date: str) -> dict | None:
     try:
         return json.loads(raw)
     except ValueError:
+        logger.warning("legacy_manifest_unreadable", chain=chain, date=date)
         print(f"  {chain} {date}: unreadable manifest — skipped", flush=True)
         return None
 
@@ -268,6 +273,7 @@ def _result_of(f) -> int:
     try:
         return f.result()
     except Exception as exc:
+        logger.warning("legacy_day_failed", error=str(exc)[:120])
         print("DAY-ERR", exc, flush=True)
         return 0
 

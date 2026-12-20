@@ -66,6 +66,7 @@ def _retry_after(raw: str | None) -> float | None:
     try:
         return max(0.0, float(raw))
     except (TypeError, ValueError):
+        logger.debug("sqd_retry_after_unparsable", raw=raw)
         return None
 
 

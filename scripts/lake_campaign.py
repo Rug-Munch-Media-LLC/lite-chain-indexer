@@ -21,12 +21,15 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import logging
 import os
 import subprocess
 import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 REPO = Path(__file__).resolve().parents[1]
 DEFAULT_REMOTE = "rugmunch-b2:rmi-chain-lake-90d/parquet"
@@ -62,6 +65,7 @@ def _load_state() -> dict:
     try:
         return json.loads(STATE.read_text())
     except Exception:
+        logger.debug("lake_campaign_state_unreadable")
         return {}
 
 

@@ -10,10 +10,13 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import logging
 import os
 import subprocess
 import sys
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 OLD_REMOTE = "b2-crypt-v2:chain-data/parquet"
 NEW_REMOTE = "rugmunch-b2:rmi-chain-lake-90d/parquet"
@@ -71,6 +74,7 @@ def _lsf_dirs(remote: str, path: str) -> set[str]:
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
+        logger.warning("lsf_dirs_failed", remote=remote, path=path)
         return set()
     return {line.strip().rstrip("/") for line in out.stdout.splitlines() if line.strip()}
 
@@ -86,6 +90,7 @@ def _lsf_files(remote: str, path: str) -> set[str]:
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
+        logger.warning("lsf_files_failed", remote=remote, path=path)
         return set()
     return {line.strip() for line in out.stdout.splitlines() if line.strip()}
 
@@ -100,6 +105,7 @@ def _copy_object(remote_src: str, path_src: str, remote_dst: str, path_dst: str,
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
         return result.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
+        logger.warning("rclone_copyto_failed", src=path_src, dst=path_dst)
         return False
 
 

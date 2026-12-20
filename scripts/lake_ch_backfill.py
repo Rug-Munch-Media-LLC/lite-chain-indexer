@@ -17,10 +17,13 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import logging
 import os
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 REPO = Path(__file__).resolve().parents[1]
 # fleet-infra's parquet tooling dir: $FLEET_PARQUET_DIR, else the sibling repo
@@ -68,6 +71,7 @@ def _ch_dates(table, time_col, date_from, date_to):
     try:
         p = subprocess.run(CH + [q], capture_output=True, text=True, timeout=90)
     except subprocess.TimeoutExpired:
+        logger.warning("ch_query_timeout", table=table)
         print(f"{table}: CH query timeout", flush=True)
         return {}
     if p.returncode != 0:
@@ -95,6 +99,7 @@ def _export(chain, table, date):
             cmd, capture_output=True, text=True, timeout=1800, env={**os.environ, "REMOTE": REMOTE, "STAGE": stage}
         )
     except subprocess.TimeoutExpired:
+        logger.warning("ch_export_timeout", chain=chain, table=table, date=date)
         return f"timeout {chain}/{table}/{date}"
     if p.returncode == 0:
         return None

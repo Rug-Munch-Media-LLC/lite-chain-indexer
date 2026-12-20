@@ -102,3 +102,27 @@ def test_clear_parts_removes_only_parts(tmp_path: Path) -> None:
     (d / "keep.txt").write_text("state lives elsewhere")
     assert clear_parts(d) == 1
     assert (d / "keep.txt").exists()
+
+
+def test_sitting_writes_one_json_document_per_line(tmp_path: Path) -> None:
+    """A sitting's ndjson part must be newline-delimited, not backslash-n.
+
+    Measured 2026-12-20: `fh.write("\\\\n")` wrote the two characters \\ and n,
+    collapsing a 434 MB part into ONE unparsable line (`wc -l` 0) that
+    assemble_parts then read as 0 rows. The day would have published empty.
+    """
+    from lite_indexer.query import sqd_sitting
+
+    state = _state(tmp_path, next_block=100, last_block=101)
+    cfg = sqd_sitting.build_sit_config(state_dir=tmp_path, part_dir=tmp_path / "parts", rows_per_sitting=100)
+    rows = [{"block_number": 100, "i": 1}, {"block_number": 101, "i": 2}]
+    original = sqd_sitting.stream_window
+    sqd_sitting.stream_window = lambda *a, **k: iter(rows)
+    try:
+        out = sqd_sitting.run_sitting(state, cfg)
+    finally:
+        sqd_sitting.stream_window = original
+    part = tmp_path / "parts" / "part-000.ndjson"
+    lines = [ln for ln in part.read_text().splitlines() if ln.strip()]
+    assert [json.loads(ln)["i"] for ln in lines] == [1, 2]
+    assert out.complete is True
