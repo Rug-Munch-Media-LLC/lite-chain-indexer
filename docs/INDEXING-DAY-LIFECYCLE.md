@@ -113,3 +113,34 @@ python3 scripts/rpc-fill-day.py --chain <chain> --date YYYY-MM-DD
 A change to this methodology lands with: the coverage gate passing on the
 touched chain, the evict dry-run listing only proven days, and this document
 updated in the same commit.
+
+## 7 · B2-first access and the go-switch gate
+
+The destination is **B2-first for all wallet on-chain data** — the server is a
+cache, never the source of truth, and the consumer apps (rugmunchbot,
+rugscanner) read through the lake (B2 Parquet / `lite_indexer/lake/read.py`)
+for **live data as well as history**. Nothing should require the server to
+hold a full copy of chain state.
+
+The live indexer is behind a **go switch** until the lake can carry the reads:
+
+1. **90-day backfill first.** Every chain reaches 90/90 contiguous days in the
+   lake (`scripts/lake_coverage.py --chain <c>` passes) before the live daemon
+   is turned back on.
+2. **Fill comes from the lake providers**, not from server-resident
+   ingestion: BigQuery (`fill-eth`, `fill-solana`), sonarx (`lake-backfill`),
+   SQD (`sqd-fill`), per `SQD-BIGLAKE-B2.md` and `LAKE-90D-ARCHITECTURE.md` §4;
+   missing days come from RPCs via `rpc-fill-day.py` — the chain is the last
+   resort, not the first.
+3. **Consumers read B2 even when data is fresh.** A read that would go to
+   ClickHouse instead resolves via the lake reader when the day is proven in
+   B2; ClickHouse is only a short hot window, and its deletion never leaves a
+   hole because the lake day is already there.
+4. **Server clutter stays out of the path.** Where an MCP/RAG artifact can be
+   stored in B2 and read from there, it is: upload on write, read from B2 (the
+   daily backups remain for the things that cannot move off-server yet).
+5. **The go switch** is an explicit, recorded step (who turned the daemon back
+   on, on which date, with the coverage proof for every chain attached). Until
+   then the daemon is stopped — a server that is not needed to serve reads
+   should not burn CPU indexing them.
+
