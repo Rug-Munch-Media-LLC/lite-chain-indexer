@@ -46,7 +46,7 @@ jobs:
       # calibrated against no scope in this repo.
       - name: Docstring coverage (BLOCKING at 80% over production code)
         run: |
-          pip install interrogate
+          pip install interrogate==1.7.0
           interrogate lite_indexer/ api/ --fail-under=80
 
       # Dependency vulnerability audit. Stated once, in
@@ -57,7 +57,7 @@ jobs:
       # invocation and currently reports "No known vulnerabilities found".
       - name: Dependency vulnerability audit (BLOCKING)
         run: |
-          pip install pip-audit
+          pip install pip-audit==2.10.1
           python3 -m pip_audit . --progress-spinner off
 
       # Shrink-only mypy budget. Raw `mypy lite_indexer/` reports 278 errors

@@ -49,6 +49,11 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     ap.add_argument("--source-check", action="store_true", help="also report whether a gap is loadable")
     ap.add_argument("--lake", default="/var/data/b2-mount")
     ap.add_argument("--remote", default="rugmunch-b2")
+    ap.add_argument(
+        "--as-of",
+        default="",
+        help="YYYY-MM-DD measuring date (default: today UTC); the window ends the day before",
+    )
     return ap.parse_args(argv)
 
 
@@ -92,7 +97,8 @@ def _gate(reports: list[dict], last_expected: str) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse(argv)
-    day_window = window.window(args.days, dt.datetime.now(dt.UTC).date())
+    as_of = dt.date.fromisoformat(args.as_of) if args.as_of else dt.datetime.now(dt.UTC).date()
+    day_window = window.window(args.days, as_of)
     try:
         loaded = client.loaded_days(args.table, day_window)
         tips = client.tip_days(args.table)

@@ -262,9 +262,11 @@ class TestColdStore:
             which=lambda _bin: "/usr/bin/rclone",
         )
 
+        from lite_indexer.storage.duckdb_query import _REMOTE_BASE
+
         def fake_rclone(cmd, **kwargs):
             remote = cmd[2]
-            rel = remote.removeprefix("b2-crypt-v2:chain-data/parquet/")
+            rel = remote.removeprefix(_REMOTE_BASE + "/")
             src = parquet_tree / rel
             out = kwargs["stdout"]
             if not src.is_file():

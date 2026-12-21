@@ -4,7 +4,7 @@
 The day-granularity archive could not keep up with a chain that writes ~1M
 rows/hour, so evm_transfers is archived in hour objects::
 
-    b2-crypt-v2:chain-data/parquet/<chain>/<YYYY>/<MM>/<DD>/<HH>/<chain>_<YYYY-MM-DD>.parquet
+    rugmunch-b2:rmi-chain-lake-90d/parquet/<chain>/<YYYY>/<MM>/<DD>/<HH>/<chain>_<YYYY-MM-DD>.parquet
 
 One hour = one unit. A unit is uploaded only when its parquet row count equals
 ClickHouse ``count()`` for the same hour; an hour that does not match is left
@@ -27,7 +27,7 @@ import tempfile
 from pathlib import Path
 
 CH = ["docker", "exec", "rmi-clickhouse", "clickhouse-client"]
-REMOTE = "b2-crypt-v2:chain-data/parquet"
+REMOTE = "rugmunch-b2:rmi-chain-lake-90d/parquet"
 DB = "wallet_memory"
 COLS = (
     "chain, block_number, tx_hash, from_address, to_address, token_address, value, "

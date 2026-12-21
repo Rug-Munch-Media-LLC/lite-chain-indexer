@@ -27,7 +27,10 @@ import datetime as dt
 import json
 from collections.abc import Iterator
 
+from lite_indexer.logging import get_logger
 from lite_indexer.query.sqd_source import SQDPortalError, SQDSource
+
+logger = get_logger(__name__)
 
 #: Seconds in one UTC day. A day unit is exactly this wide by definition.
 DAY_SECONDS = 86_400
@@ -70,39 +73,79 @@ def first_block_at_or_after(
     """
     if cache is not None and epoch in cache:
         return cache[epoch]
+    # Fast path: Portal resolves a timestamp to the first block >= it in ONE
+    # call (GET /datasets/{dataset}/timestamps/{ts}/block). A binary search
+    # costs ~27 stream probes per bound (~54 per day at 0.55 s throttle), which
+    # is minutes per day. Fall back to the search when the endpoint is
+    # absent/older or answers non-200.
+    boundary = _fast_boundary(src, dataset, epoch)
+    if boundary is None:
+        boundary = _search_boundary(src, dataset, epoch, head)
+    if cache is not None:
+        cache[epoch] = boundary
+    return boundary
+
+
+def _fast_boundary(src: SQDSource, dataset: str, epoch: int) -> int | None:
+    """The portal's one-call timestamp->block answer, or None when unavailable."""
+    try:
+        status, text = src._request(
+            "GET",
+            f"{src.PORTAL}/datasets/{dataset}/timestamps/{epoch}/block",
+            None,
+            timeout=30.0,
+        )
+        if status == 200:
+            return int(json.loads(text)["block_number"])
+    except Exception as exc:  # any fast-path failure falls back to the binary search (logged)
+        logger.debug("sqd_timestamp_fastpath_failed", dataset=dataset, epoch=epoch, error=str(exc)[:80])
+    return None
+
+
+def _header_timestamp(text: str) -> int | None:
+    """The block timestamp from a single-block stream answer, or None."""
+    for line in text.splitlines():
+        if line.strip():
+            try:
+                return int((json.loads(line).get("header") or {})["timestamp"])
+            except (KeyError, TypeError, ValueError):
+                return None
+    return None
+
+
+def _probe_header(src: SQDSource, dataset: str, mid: int) -> int | None:
+    """Timestamp at ``mid``, or None when the block is above the dataset height."""
+    status, text = src._request(
+        "POST",
+        f"{src.PORTAL}/datasets/{dataset}/stream",
+        {"type": "evm", "fromBlock": mid, "toBlock": mid, "fields": HEADER_FIELDS},
+        timeout=60.0,
+    )
+    if status == 204:
+        # Above the dataset height: everything below is older, so move down.
+        return None
+    if status != 200:
+        raise SQDPortalError(f"header probe HTTP {status} at block {mid}")
+    stamp = _header_timestamp(text)
+    if stamp is None:
+        raise SQDPortalError(f"no header for block {mid} in {dataset}")
+    return stamp
+
+
+def _search_boundary(src: SQDSource, dataset: str, epoch: int, head: int) -> int | None:
+    """Binary search for the lowest block whose timestamp is >= ``epoch``."""
     lo, hi = 1, head
     boundary: int | None = None
     while lo <= hi:
         mid = (lo + hi) // 2
-        status, text = src._request(
-            "POST",
-            f"{src.PORTAL}/datasets/{dataset}/stream",
-            {"type": "evm", "fromBlock": mid, "toBlock": mid, "fields": HEADER_FIELDS},
-            timeout=60.0,
-        )
-        if status == 204:
-            # Above the dataset height: everything below is older, so move down.
-            hi = mid - 1
-            continue
-        if status != 200:
-            raise SQDPortalError(f"header probe HTTP {status} at block {mid}")
-        stamp: int | None = None
-        for line in text.splitlines():
-            if line.strip():
-                try:
-                    stamp = int((json.loads(line).get("header") or {})["timestamp"])
-                except (KeyError, TypeError, ValueError):
-                    stamp = None
-                break
+        stamp = _probe_header(src, dataset, mid)
         if stamp is None:
-            raise SQDPortalError(f"no header for block {mid} in {dataset}")
-        if stamp >= epoch:
+            hi = mid - 1
+        elif stamp >= epoch:
             boundary = mid
             hi = mid - 1
         else:
             lo = mid + 1
-    if cache is not None:
-        cache[epoch] = boundary
     return boundary
 
 

@@ -99,7 +99,7 @@ def run_sitting(
                 cfg.sleep_s,
             ):
                 fh.write(json.dumps(row, default=str))
-                fh.write("\\n")
+                fh.write("\n")
                 collected += 1
                 last_row = row
                 if collected >= cfg.rows_per_sitting:

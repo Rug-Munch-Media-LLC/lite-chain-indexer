@@ -373,8 +373,12 @@ def test_upload_verified_then_delete(tmp_path: Path) -> None:
     assert len(calls) == 2  # rclone copy + rclone check
     assert calls[0][0:2] == ["rclone", "copy"]
     assert calls[1][0:2] == ["rclone", "check"]
-    assert calls[0][2] == str(_local_dir(tmp_path / "parquet", "ethereum", DAY))
-    assert calls[0][3] == "b2-crypt-v2:chain-data/parquet/ethereum/2026-07-30"
+    # --s3-no-check-bucket sits between "copy" and the paths (B2 refuses
+    # CreateBucket for a bucket-scoped key), so the local dir is second-last.
+    assert calls[0][-2] == str(_local_dir(tmp_path / "parquet", "ethereum", DAY))
+    from lite_indexer.config import PARQUET_REMOTE
+
+    assert calls[0][-1] == _remote_dir(PARQUET_REMOTE, "ethereum", DAY)
     assert len(client.deletes) == 2
     assert client.last_status() == "deleted"
 

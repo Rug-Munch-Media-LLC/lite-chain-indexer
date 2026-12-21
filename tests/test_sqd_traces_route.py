@@ -70,7 +70,7 @@ def test_requires_bounded_range_and_known_chain() -> None:
     assert (
         asyncio.run(
             router._sqd_traces_route(
-                LegRequest("internal_transfers", "bsc", from_block=1, to_block=2, filters=None, limit=10)
+                LegRequest("internal_transfers", "blast", from_block=1, to_block=2, filters=None, limit=10)
             )
         )
         == []

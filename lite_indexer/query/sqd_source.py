@@ -40,6 +40,8 @@ from __future__ import annotations
 
 import json
 import os
+import random
+import re
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -55,6 +57,17 @@ logger = get_logger(__name__)
 
 class SQDPortalError(RuntimeError):
     """Raised when the Portal returns a non-retryable error."""
+
+
+def _retry_after(raw: str | None) -> float | None:
+    """Seconds from a Retry-After header; None when absent or unparsable."""
+    if raw is None:
+        return None
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        logger.debug("sqd_retry_after_unparsable", raw=raw)
+        return None
 
 
 class SQDSource:
@@ -84,6 +97,7 @@ class SQDSource:
         "solana-mainnet": "solana",
         "tron-mainnet": "tron",
         "ethereum-mainnet": "evm",
+        "binance-mainnet": "evm",
         "arbitrum-one": "evm",
         "arbitrum-nova": "evm",
         "base-mainnet": "evm",
@@ -103,6 +117,9 @@ class SQDSource:
     #: EVM chains → SQD dataset slug (portal serves FULL-history traces).
     EVM_DATASETS: dict[str, str] = {
         "ethereum": "ethereum-mainnet",
+        # 2026-12-20: docs/portal catalogue (GET /datasets?expand[]=metadata):
+        # binance-mainnet chain_id 56, real_time=true, logs+traces present.
+        "bsc": "binance-mainnet",
         "arbitrum": "arbitrum-one",
         "arbitrum-nova": "arbitrum-nova",
         "base": "base-mainnet",
@@ -149,6 +166,9 @@ class SQDSource:
                 min_interval = 0.55
         self._min_interval = max(0.0, float(min_interval))
         self._backoffs = tuple(retry_backoffs)
+        #: Seconds from the last 429/529 Retry-After header, when the
+        #: transport exposed one (docs: mandatory on `overloaded`, >= 1s).
+        self._last_retry_after: float | None = None
         self._transport = transport
         self._last_call = 0.0
         self._router_impl = router
@@ -183,11 +203,9 @@ class SQDSource:
             time.sleep(wait)
         self._last_call = time.monotonic()
 
-    def _default_transport(
-        self, method: str, url: str, payload: dict[str, Any] | None, timeout: float
-    ) -> tuple[int, str]:
-        import httpx  # pylint: disable=import-outside-toplevel
-
+    @staticmethod
+    def _headers(api_key: str) -> dict[str, str]:
+        """Request headers: browser UA, identity encoding (no gzip), bearer if keyed."""
         headers = {
             "User-Agent": (
                 "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0 Safari/537.36"
@@ -197,35 +215,85 @@ class SQDSource:
             # identity encoding and skip decompression entirely.
             "Accept-Encoding": "identity",
         }
-        if self._key:
-            headers["Authorization"] = f"Bearer {self._key}"
-        with httpx.Client(timeout=timeout, follow_redirects=True, headers=headers) as client:
-            if method == "GET":
-                resp = client.get(url)
-            else:
-                resp = client.post(url, json=payload)
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        return headers
+
+    @staticmethod
+    def _proxy() -> str | None:
+        """Opt-in proxy: SQD_PROXY, else a random pick from SQD_PROXY_LIST."""
+        proxy = os.getenv("SQD_PROXY")
+        if proxy:
+            return proxy
+        pool = [p for p in re.split(r"[\s,]+", os.getenv("SQD_PROXY_LIST", "")) if p]
+        return random.choice(pool) if pool else None
+
+    def _client_for(self, headers: dict[str, str]) -> Any:
+        """One pooled client per source: a fresh client paid a TLS handshake per call."""
+        client = getattr(self, "_client", None)
+        if client is not None:
+            return client
+        import httpx  # pylint: disable=import-outside-toplevel
+
+        self._client = httpx.Client(follow_redirects=True, headers=headers, proxy=self._proxy())
+        return self._client
+
+    def _default_transport(
+        self, method: str, url: str, payload: dict[str, Any] | None, timeout: float
+    ) -> tuple[int, str]:
+        client = self._client_for(self._headers(self._key))
+        if method == "GET":
+            resp = client.get(url, timeout=timeout)
+        else:
+            resp = client.post(url, json=payload, timeout=timeout)
+        if resp.status_code in (429, 529):
+            self._last_retry_after = _retry_after(resp.headers.get("retry-after"))
         return resp.status_code, resp.text
 
     def _request(
         self, method: str, url: str, payload: dict[str, Any] | None = None, *, timeout: float = 60.0
     ) -> tuple[int, str]:
+        call = (method, url, payload, timeout)
         attempts = len(self._backoffs) + 1
         for attempt in range(attempts):
-            self._throttle()
-            try:
-                status, text = (self._transport or self._default_transport)(method, url, payload, timeout)
-            except Exception as exc:  # noqa: BLE001 — transport errors are retried below
-                if attempt == attempts - 1:
-                    raise SQDPortalError(f"transport failed: {exc}") from exc
-                time.sleep(self._backoffs[attempt])
-                continue
-            if status in (429, 529):
-                if attempt == attempts - 1:
-                    raise SQDPortalError(f"portal overloaded (HTTP {status}) after {attempts} attempts")
-                time.sleep(self._backoffs[attempt])
-                continue
-            return status, text
+            result = self._one_attempt(call, attempt, attempts)
+            if result is not None:
+                return result
         raise SQDPortalError("unreachable")  # pragma: no cover
+
+    def _one_attempt(
+        self, call: tuple[str, str, dict[str, Any] | None, float], attempt: int, attempts: int
+    ) -> tuple[int, str] | None:
+        """One attempt: (status, text), or None after sleeping before a retry."""
+        method, url, payload, timeout = call
+        self._last_retry_after = None
+        self._throttle()
+        try:
+            status, text = (self._transport or self._default_transport)(method, url, payload, timeout)
+        except Exception as exc:  # transport errors are retried below
+            self._raise_or_sleep(exc, attempt, attempts)
+            return None
+        if status in (429, 529):
+            self._overload_raise_or_sleep(status, attempt, attempts)
+            return None
+        return status, text
+
+    def _raise_or_sleep(self, exc: Exception, attempt: int, attempts: int) -> None:
+        """Re-raise a transport failure on the last attempt, else back off."""
+        if attempt == attempts - 1:
+            raise SQDPortalError(f"transport failed: {exc}") from exc
+        time.sleep(self._backoffs[attempt])
+
+    def _overload_raise_or_sleep(self, status: int, attempt: int, attempts: int) -> None:
+        """Re-raise a 429/529 on the last attempt, else wait (Retry-After as a floor)."""
+        if attempt == attempts - 1:
+            raise SQDPortalError(f"portal overloaded (HTTP {status}) after {attempts} attempts")
+        # Docs: Retry-After is mandatory on `overloaded` (seconds, >=1);
+        # honor it, keeping the configured backoff as a floor.
+        wait = self._backoffs[attempt]
+        if self._last_retry_after is not None:
+            wait = max(wait, self._last_retry_after)
+        time.sleep(wait)
 
     # ── Endpoints ────────────────────────────────────────────────────
 

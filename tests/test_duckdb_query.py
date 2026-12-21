@@ -133,14 +133,14 @@ class TestQueryParquet:
         assert rows == [{"n": 0}]
 
     def test_fetch_mode_uses_rclone_cat(self, parquet_tree: Path, tmp_path: Path, monkeypatch):
-        from lite_indexer.storage.duckdb_query import query_parquet
+        from lite_indexer.storage.duckdb_query import _REMOTE_BASE, query_parquet
 
         # Fake rclone: `rclone cat <path>` writes the mirrored local file to
         # stdout; missing hour dirs return nonzero (like the real binary).
         def fake_rclone(cmd, **kwargs):
-            # cmd == ["rclone", "cat", "b2-crypt-v2:chain-data/parquet/ethereum/2026/07/31/12/..."]
+            # cmd == ["rclone", "cat", "<remote base>/ethereum/2026/07/31/12/..."]
             remote = cmd[2]
-            rel = remote.removeprefix("b2-crypt-v2:chain-data/parquet/")
+            rel = remote.removeprefix(_REMOTE_BASE + "/")
             src = parquet_tree / rel
             out = kwargs["stdout"]
             if not src.is_file():

@@ -29,7 +29,7 @@ from lite_indexer.storage.archive_specs import ARCHIVE_TABLES, CURSOR, SNAPSHOT,
 
 CH = os.environ.get("CH_BIN", "docker exec rmi-clickhouse clickhouse-client").split()
 DB = os.environ.get("DB", "wallet_memory")
-REMOTE = os.environ.get("ARCHIVE_REMOTE", "b2-crypt-v2:chain-data/parquet")
+REMOTE = os.environ.get("ARCHIVE_REMOTE", "rugmunch-b2:rmi-chain-lake-90d/parquet")
 RCLONE = os.environ.get("RCLONE_BIN", "rclone")
 
 
