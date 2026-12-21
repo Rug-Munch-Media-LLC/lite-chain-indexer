@@ -111,8 +111,17 @@ def _sit_until_done(a: argparse.Namespace, state: object, cfg: object) -> object
 
 
 def _publish(a: argparse.Namespace, part_dir: Path) -> None:
-    """Assemble, verify, upload the day and clear the local parts."""
+    """Assemble, verify, upload the day and clear the local parts.
+
+    Zero rows is a failure, never a unit: a completed state whose parts were
+    lost (measured 2026-12-20: state rows=4,031,819, parts dir empty) must not
+    publish an empty parquet over the day. Exits 1 on that refusal so main()
+    keeps its branch count (quality-gate max_ccn 5).
+    """
     rows = assemble_parts(part_dir)
+    if not rows:
+        print(f"REFUSING to publish {a.chain}/{a.table}/{a.day}: state is complete but the parts hold 0 rows")
+        raise SystemExit(1)
     spec = UnitSpec(chain=a.chain, table=a.table, date=a.day, expected_rows=len(rows))
     result = write_unit(spec, rows, remote=a.remote)
     removed = clear_parts(part_dir)
