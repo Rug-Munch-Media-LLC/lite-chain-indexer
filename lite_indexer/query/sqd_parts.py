@@ -27,7 +27,7 @@ def _read_part(path: Path) -> list[dict[str, Any]]:
         import pyarrow.parquet as pq
 
         # pyarrow ships no complete stubs: read_table is untyped, to_pylist is Any.
-        table = pq.read_table(path)  # type: ignore[no-untyped-call]
+        table = pq.read_table(path)
         return cast(list[dict[str, Any]], table.to_pylist())
     rows: list[dict[str, Any]] = []
     for line in path.read_text(encoding="utf-8").splitlines():

@@ -1,6 +1,6 @@
 {
  "scope": "lite_indexer/",
- "total": 54,
+ "total": 55,
  "files": {
   "lite_indexer/chains/__init__.py": 1,
   "lite_indexer/cli/_export.py": 1,

@@ -23,6 +23,9 @@ from lite_indexer.chains.non_evm import SOLANA_ENDPOINTS, TRON_ENDPOINTS
 
 
 def _no_unresolved(urls: list[str]) -> None:
+    # Assert the pool is NON-EMPTY first: an empty pool makes the loop below
+    # vacuous, so a registry that silently lost its endpoints would \"pass\".
+    assert urls, "endpoint pool is empty"
     for url in urls:
         assert "${" not in url, f"unresolved template leaked into pool: {url}"
 
