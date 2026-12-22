@@ -1,6 +1,6 @@
 {
  "scope": "lite_indexer/",
- "total": 31,
+ "total": 54,
  "files": {
   "lite_indexer/chains/__init__.py": 1,
   "lite_indexer/cli/_export.py": 1,
@@ -15,6 +15,15 @@
   "lite_indexer/strategies/evm/strategy.py": 1,
   "lite_indexer/strategies/solana/strategy/transfers.py": 2,
   "lite_indexer/strategies/tron/deployer.py": 1,
-  "lite_indexer/webhooks/ssrf.py": 2
+  "lite_indexer/webhooks/ssrf.py": 2,
+  "lite_indexer/fill/rpc_day_timestamps.py": 7,
+  "lite_indexer/coverage/verdict.py": 5,
+  "lite_indexer/coverage/report.py": 2,
+  "lite_indexer/fill/rpc_day_bounds.py": 2,
+  "lite_indexer/indexer/_sync_loop.py": 2,
+  "lite_indexer/query/btc_backfill.py": 2,
+  "lite_indexer/query/solana_transfers_backfill.py": 2,
+  "lite_indexer/coverage/client.py": 1,
+  "lite_indexer/indexer/_ts_gate.py": 1
  }
 }
