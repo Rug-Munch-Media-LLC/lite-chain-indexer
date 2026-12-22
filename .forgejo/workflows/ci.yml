@@ -105,31 +105,32 @@ jobs:
 
       # The suite runs as deterministic halves. test_traces.py and
       # test_critical_paths.py are NOT excluded from CI — they get their own
-      # step below, because they are the slowest files in the tree and running
-      # them inside a half would stretch that half to ~13 min.
+      # step below. Measured 2026-12-22 with -n 8: the two files run in 29.5s
+      # (52 tests, slowest 1.92s). The old 2026-09-28 note (4m28s / 8m26s,
+      # ~13 min) predates the -n 8 addopts and is stale.
+      # -x: fail fast — stop the run at the first failure instead of burning
+      # the chunk; --durations=15 keeps slow-test creep visible every run.
       - name: Run tests (chunk 1/2)
         run: |
           FILES=$(ls tests/test_*.py)
           HALF=$(( $(echo "$FILES" | wc -l) / 2 ))
-          pytest $(echo "$FILES" | head -$HALF | tr '\n' ' ') -v --tb=short
+          pytest $(echo "$FILES" | head -$HALF | tr '\n' ' ') -x -v --tb=short --durations=15
 
       - name: Run tests (chunk 2/2)
         run: |
           FILES=$(ls tests/test_*.py)
           HALF=$(( $(echo "$FILES" | wc -l) / 2 ))
-          pytest $(echo "$FILES" | tail -n +$((HALF+1)) | tr '\n' ' ') -v --tb=short
+          pytest $(echo "$FILES" | tail -n +$((HALF+1)) | tr '\n' ' ') -x -v --tb=short --durations=15
 
       # ── Slow end-to-end paths (dedicated step, NOT chunked) ─────────
-      # Measured on the 10 GiB batch.slice cage (16 vCPU Talos, 2026-09-28),
-      # pytest <file> -q: test_traces.py 4m28s, test_critical_paths.py 8m26s.
-      # Both PASS; peak cgroup memory.peak stayed far below MemoryMax=10G, so
-      # the old "OOM-killed on the 10G cage" note was never true of them —
-      # see the commit message and docs/CI-GATES.md for the measurements.
-      # The 30-minute cap is ~2.5x the slowest observed wall time, so a real
-      # hang fails fast instead of burning the runner for the default 6h.
+      # Measured 2026-12-22 (16 vCPU Talos, -n 8): 52 tests in 29.5s, slowest
+      # test 1.92s — both files PASS. (The 2026-09-28 serial numbers —
+      # 4m28s / 8m26s — predate the -n 8 addopts in pyproject and are stale.)
+      # 10-minute cap = ~20x the measured wall time: a real hang fails fast
+      # instead of burning the runner for the default 6h.
       - name: Run slow end-to-end paths (traces + critical_paths)
-        timeout-minutes: 30
-        run: pytest tests/test_traces.py tests/test_critical_paths.py -v --tb=short
+        timeout-minutes: 10
+        run: pytest tests/test_traces.py tests/test_critical_paths.py -x -v --tb=short --durations=15
 
       - name: Check import
         run: python -c "from lite_indexer import LiteIndexer; print('Package import OK')"

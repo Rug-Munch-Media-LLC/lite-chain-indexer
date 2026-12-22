@@ -198,8 +198,11 @@ async def test_embedding_error_propagates(store: LanceVectorStore) -> None:
 
 
 async def test_aclose_noop_with_injected_embedder(store: LanceVectorStore) -> None:
-    # Injected embedder is not owned -> aclose must not close it.
+    # Injected embedder is not owned -> aclose must not close it. Assert the
+    # embedder is still usable after aclose; a no-assertion version passed
+    # even if aclose had wrongly torn it down.
     await store.aclose()
+    assert await store.embedder.embed(["post-close probe"])
 
 
 # ── Dimension auto-migration ───────────────────────────────────────────

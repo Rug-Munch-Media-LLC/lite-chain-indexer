@@ -38,6 +38,14 @@ DAILY = (
     "sanctions_crypto",
     "wallet_entities",
     "deployer_history",
+    # 2026-12-22: dex_ohlcv_hourly had a spec but was never in the driver, and
+    # these four had no spec at all (no export path) — lake_coverage: 792/750/
+    # 701/678/591 missing (chain,day) cells.
+    "dex_ohlcv_hourly",
+    "deployer_events",
+    "evm_launches",
+    "token_meta_ref",
+    "block_checkpoints",
 )
 
 

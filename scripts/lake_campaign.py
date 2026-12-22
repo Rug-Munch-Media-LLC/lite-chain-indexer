@@ -58,7 +58,11 @@ def _sqd_chains() -> list[str]:
     from lite_indexer.query.provider_capabilities import provider_matrix
 
     m = provider_matrix()
-    return sorted(c for c, s in m.items() if "sqd" in s["logs"] or "sqd" in s["traces"])
+    # 2026-12-22: bitcoin is in the matrix (sqd logs) but sqd-window-day has no bitcoin
+    # adapter — it failed KeyError on every run. Excluded here, not by the caller.
+    return sorted(
+        c for c, s in m.items() if ("sqd" in s["logs"] or "sqd" in s["traces"]) and c != "bitcoin"
+    )
 
 
 def _load_state() -> dict:

@@ -49,8 +49,10 @@ def _rows(n: int, base: int = 0) -> list[dict[str, object]]:
     ]
 
 
-def _append(attestor: RangeAttestor, start: int, count: int = 1) -> str:
-    return attestor.append_range(start, start + count - 1, [f"0x{start:064x}"], hash_rows(_rows(count, start)))
+def _append(attestor: RangeAttestor, start: int, count: int = 1, *, persist: bool = True) -> str:
+    return attestor.append_range(
+        start, start + count - 1, [f"0x{start:064x}"], hash_rows(_rows(count, start)), persist=persist
+    )
 
 
 # ── append + root stability ─────────────────────────────────────────────
@@ -162,12 +164,18 @@ def test_state_persists_across_instances(tmp_path: Path) -> None:
 
 def test_frontier_is_bounded_logarithmic(tmp_path: Path) -> None:
     attestor = RangeAttestor("ethereum", state_dir=tmp_path)
+    # persist=False: this asserts an IN-MEMORY invariant. Persisting each leaf
+    # rewrote + fsynced the growing state file 1000 times (36s, and an xdist
+    # worker crash in CI) to prove something the frontier shows without disk.
     for start in range(0, 1000):
-        _append(attestor, start)
+        _append(attestor, start, persist=False)
     assert attestor.leaf_count == 1000
     # Peaks ≤ floor(log2(n)) + 1.
     assert attestor.frontier_size <= (1000).bit_length()
     assert len(attestor.frontier) == attestor.frontier_size
+    # The bound is only meaningful if the frontier actually merged: 1000 leaves
+    # must fold into exactly popcount(1000) = 6 peaks, not 1000 unmerged ones.
+    assert attestor.frontier_size == bin(1000).count("1")
 
 
 # ── verify_chunk (trustless flat-file check) ────────────────────────────

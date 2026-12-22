@@ -190,7 +190,9 @@ testpaths = ["tests"]
 # 8-way parallelism (it passed serially only because it got there first) - a live
 # test in a unit run is flaky by construction, and "flaky under load" is exactly
 # how a suite stops being trusted. Run them deliberately with `-m smoke`.
-addopts = "-n 8 --timeout=120 --timeout-method=thread -m \"not smoke\""
+# 30s per test: the slowest test measured 1.92s (2026-12-22, 2956 tests); a
+# 120s timeout let one hung test burn two minutes before naming itself.
+addopts = "-n 8 --timeout=30 --timeout-method=thread -m \"not smoke\""
 markers = [
     "smoke: integration smoke tests requiring external services (CH_HOST/RPC_URL)",
 ]

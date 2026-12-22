@@ -42,6 +42,7 @@ import json
 import os
 import shutil
 import subprocess
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 
@@ -231,8 +232,11 @@ async def fetch_solana_bigquery(
         logger.warning("archives_bigquery_rejected")
         return []
 
+    # Optional deps resolved at runtime via importlib: a static `from google...`
+    # import makes mypy's verdict depend on whether the package is installed,
+    # and the same count-based ratchet then passes locally and fails in CI.
     try:
-        from google.cloud import bigquery  # lazy import — optional dep
+        bigquery = import_module("google.cloud.bigquery")
     except ImportError:  # pragma: no cover — optional dependency
         metrics_incr("archives_bigquery_missing_lib")
         logger.warning("archives_bigquery_missing_lib", hint="pip install google-cloud-bigquery")
@@ -240,9 +244,9 @@ async def fetch_solana_bigquery(
 
     try:
         if credentials_path:
-            from google.oauth2 import service_account  # lazy import
+            service_account = import_module("google.oauth2.service_account")
 
-            credentials = service_account.Credentials.from_service_account_file(  # type: ignore[no-untyped-call]
+            credentials = service_account.Credentials.from_service_account_file(
                 credentials_path,
                 scopes=["https://www.googleapis.com/auth/bigquery"],
             )
