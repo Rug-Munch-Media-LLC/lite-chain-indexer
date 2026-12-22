@@ -90,7 +90,7 @@ class ParquetExporter(ExportFlowMixin, ExportDayMixin, ExportStateMixin):
         if PYARROW_AVAILABLE:
             try:
                 table = pa.Table.from_pylist(rows)
-                pq.write_table(table, path)
+                pq.write_table(table, path)  # type: ignore[no-untyped-call]
                 return path.stat().st_size
             except Exception as exc:
                 logger.warning("parquet_write_failed", path=str(path), error=str(exc)[:120])

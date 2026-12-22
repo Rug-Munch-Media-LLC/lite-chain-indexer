@@ -72,9 +72,9 @@ try:
 
     PYARROW_AVAILABLE = True
 except ImportError:  # pragma: no cover — optional dependency
-    pa = None
-    pafs = None
-    pq = None
+    pa = None  # type: ignore[assignment]
+    pafs = None  # type: ignore[assignment]
+    pq = None  # type: ignore[assignment]
     PYARROW_AVAILABLE = False
 
 from lite_indexer.config import PARQUET_REMOTE

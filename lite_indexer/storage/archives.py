@@ -232,7 +232,8 @@ async def fetch_solana_bigquery(
         return []
 
     try:
-        from google.cloud import bigquery  # lazy import — optional dep
+        # lazy import — optional dep
+        from google.cloud import bigquery  # type: ignore[attr-defined]
     except ImportError:  # pragma: no cover — optional dependency
         metrics_incr("archives_bigquery_missing_lib")
         logger.warning("archives_bigquery_missing_lib", hint="pip install google-cloud-bigquery")
